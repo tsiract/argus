@@ -2,6 +2,7 @@
 //!
 //! Subcommands map to the operations an operator performs against a live node:
 //! - `status`  print local config and derived parameters
+//! - `doctor`  verify store/index/network wiring end to end
 //! - `query`   run a search against the HTTP API and print the JSON result
 //! - `repute`  preview reputation math for a hypothetical hoster
 //! - `stake`   preview staking/slashing math for a given amount
@@ -9,10 +10,15 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use argus_core::ArgusError;
 use argus_core::REPUTATION_COMMITTEE_SIZE;
 use argus_core::config::{BootstrapPhase, NodeConfig};
+use argus_core::ids::{DocId, NodeId, TermHash};
 use argus_econ::{Obol, StakeTable, token::MICRO_PER_OBOL};
+use argus_index::{InvertedIndex, Posting, ShardMap};
+use argus_net::{MockNetwork, PeerNetwork};
 use argus_reputation::{NodeStats, ScoreWeights, reputation_score};
+use argus_storage::{CapacityGuard, ContentStore};
 use clap::{Parser, Subcommand};
 
 /// Operator CLI for Argus.
@@ -33,6 +39,8 @@ struct Cli {
 enum Command {
     /// Print local configuration and derived parameters.
     Status,
+    /// Verify storage, index, and network wiring end to end.
+    Doctor,
     /// Run a query against a local node's HTTP API.
     Query {
         /// Query text.
@@ -71,6 +79,7 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Command::Status => status(),
+        Command::Doctor => doctor().await,
         Command::Query { text, limit, api } => query(&text, limit, &api).await,
         Command::Repute {
             availability,
@@ -94,6 +103,132 @@ fn status() -> Result<()> {
     });
     println!("{}", serde_json::to_string_pretty(&json)?);
     Ok(())
+}
+
+/// One wiring check and its outcome.
+struct Check {
+    /// Short, stable check name (e.g. `storage`).
+    name: &'static str,
+    /// Whether the check passed.
+    ok: bool,
+    /// Human-readable detail of what was verified.
+    detail: String,
+}
+
+/// Verify the store, index, and network layers each do their core job end to
+/// end. This is a local, dependency-free smoke test: it feeds each layer a
+/// minimal round-trip and reports whether the wiring holds. A failed check
+/// exits non-zero so a deploy script can gate on it.
+async fn doctor() -> Result<()> {
+    let checks = vec![check_storage()?, check_index()?, check_network().await?];
+    println!("argus doctor — wiring self-check\n");
+    for check in &checks {
+        let mark = if check.ok { "ok  " } else { "FAIL" };
+        println!("  [{mark}] {:<8} {}", check.name, check.detail);
+    }
+    let failed = checks.iter().filter(|c| !c.ok).count();
+    if failed > 0 {
+        eprintln!("\n{failed} of {} check(s) failed", checks.len());
+        std::process::exit(1);
+    }
+    println!("\nall {} checks passed", checks.len());
+    Ok(())
+}
+
+/// Storage: a content-addressed round-trip verifies, and the capacity guard
+/// refuses a write past capacity.
+fn check_storage() -> Result<Check> {
+    let mut store = ContentStore::new();
+    let hash = store.put(b"argus doctor");
+    let round_trip = store.get(&hash)? == Some(b"argus doctor".as_slice());
+
+    // capacity - reserve = 90, so 90 fits and the next byte does not.
+    let mut guard = CapacityGuard::new(100, 10);
+    guard.admit(90)?;
+    let refuses_when_full = matches!(guard.admit(1), Err(ArgusError::CapacityExceeded { .. }));
+
+    let ok = round_trip && refuses_when_full;
+    Ok(Check {
+        name: "storage",
+        ok,
+        detail: format!(
+            "CAS round-trip {}, capacity guard {}",
+            if round_trip { "verified" } else { "FAILED" },
+            if refuses_when_full {
+                "refuses past capacity"
+            } else {
+                "accepted over capacity"
+            },
+        ),
+    })
+}
+
+/// Index: postings insert and look up, the term commitment is stable, eviction
+/// prunes, and term→shard placement is in range.
+fn check_index() -> Result<Check> {
+    let mut index = InvertedIndex::new();
+    let term = TermHash::of("rust");
+    let doc = DocId::new();
+    index.insert(
+        term,
+        Posting {
+            doc_id: doc,
+            tf: 2,
+            positions: vec![0, 3],
+        },
+    );
+    let found = index.lookup(term).len() == 1;
+    let root_stable = index.postings_root(term) == index.postings_root(term);
+    let evicted = index.remove_doc(&doc) == 1 && index.term_count() == 0;
+
+    let placed = ShardMap::new(16).shard_of("rust").0 < 16;
+
+    let ok = found && root_stable && evicted && placed;
+    Ok(Check {
+        name: "index",
+        ok,
+        detail: format!(
+            "insert/lookup {}, root {}, eviction {}, placement {}",
+            yn(found),
+            yn(root_stable),
+            yn(evicted),
+            yn(placed),
+        ),
+    })
+}
+
+/// Network: the [`PeerNetwork`] trait round-trips through the mock transport —
+/// dial yields an id, a registered peer answers, a broadcast is recorded, and
+/// the peer set is reported.
+async fn check_network() -> Result<Check> {
+    let net = MockNetwork::new();
+    let dialed = net.dial("/ip4/127.0.0.1/udp/4001/quic").await.is_ok();
+
+    let peer = NodeId(argus_core::Hash([7u8; 32]));
+    net.add_peer(peer, b"pong".to_vec());
+    let answered = net.request(peer, b"ping").await? == b"pong";
+
+    net.broadcast("snapshots", b"commit").await?;
+    let broadcast = net.broadcasts("snapshots").len() == 1;
+    let listed = net.peers().contains(&peer);
+
+    let ok = dialed && answered && broadcast && listed;
+    Ok(Check {
+        name: "network",
+        ok,
+        detail: format!(
+            "dial {}, request {}, broadcast {}, peers {}",
+            yn(dialed),
+            yn(answered),
+            yn(broadcast),
+            yn(listed),
+        ),
+    })
+}
+
+/// Render a boolean as a compact pass/fail word.
+fn yn(ok: bool) -> &'static str {
+    if ok { "ok" } else { "FAILED" }
 }
 
 /// Run a query against a live node's HTTP API and print the JSON result.

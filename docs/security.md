@@ -146,6 +146,7 @@ is needed.
 | Fault enforcement (slashing) | **Not wired** — detection exists, execution does not |
 | Transport security | **Mock only** — libp2p is a stub |
 | DoS / abuse resistance | **Partial** — per-client fixed-window rate limiting on `argus-api` (`429` + `Retry-After`); no p2p-transport limits yet |
+| Operational visibility | **Present** — `GET /metrics` runtime counters (requests, rate-limited, searches, faults) + `argus doctor` wiring self-check ([metrics.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-api/src/metrics.rs)); `argus doctor` exits non-zero on a broken layer |
 
 **Bottom line:** the *verification* core is genuinely strong — data integrity and the
 storage proofs are real, tested, and reduce cheating to a falsifiable statement. The

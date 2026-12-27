@@ -141,6 +141,8 @@ pub(crate) struct EngineStats {
     pub(crate) cache_hits: u64,
     /// Queries ranked from scratch since start.
     pub(crate) cache_misses: u64,
+    /// Cached responses currently held (bounded by [`CACHE_CAPACITY`]).
+    pub(crate) cache_entries: usize,
 }
 
 /// The single-node engine.
@@ -549,6 +551,7 @@ impl LocalEngine {
             index_root,
             cache_hits: self.cache_hits,
             cache_misses: self.cache_misses,
+            cache_entries: self.cache.len(),
         }
     }
 

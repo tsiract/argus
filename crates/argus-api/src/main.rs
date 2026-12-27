@@ -16,6 +16,7 @@
 //! HTTP surface (v1):
 //! - `GET  /health`              liveness + protocol version
 //! - `GET  /stats`               index size (documents, terms, postings, sites, feeds)
+//! - `GET  /metrics`             runtime counters (requests, rate limits, cache, faults)
 //! - `GET  /search?q=&limit=`    rank a query against the local index
 //! - `POST /index`               index a page (raw `html`, or a `url` to fetch)
 //! - `POST /crawl`               fetch a URL, index it, auto-subscribe to feeds
@@ -27,6 +28,7 @@
 //! opening the bind address in a browser gives you a Google-style search page.
 
 mod engine;
+mod metrics;
 mod ratelimit;
 
 use std::net::SocketAddr;
@@ -45,6 +47,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use clap::Parser;
 use engine::{LocalEngine, origin_of, parse_feed_kind};
+use metrics::Metrics;
 use ratelimit::{Decision, RateLimiter};
 use serde::{Deserialize, Serialize};
 use tower_http::services::{ServeDir, ServeFile};
@@ -71,13 +74,14 @@ struct Cli {
     rate_window_secs: u64,
 }
 
-/// Shared server state: the single local engine, an outbound HTTP client, and
-/// the per-client rate limiter guarding the whole surface.
+/// Shared server state: the single local engine, an outbound HTTP client, the
+/// per-client rate limiter guarding the whole surface, and the runtime metrics.
 #[derive(Clone)]
 struct AppState {
     engine: Arc<Mutex<LocalEngine>>,
     http: reqwest::Client,
     limiter: Arc<Mutex<RateLimiter>>,
+    metrics: Arc<Metrics>,
 }
 
 /// A JSON error body with an HTTP status.
@@ -201,6 +205,37 @@ struct StatsResponse {
     protocol_version: u32,
 }
 
+/// `/metrics` response: process runtime counters plus index health.
+#[derive(Debug, Serialize)]
+struct MetricsResponse {
+    /// Every HTTP request seen since start (before any shedding).
+    requests_total: u64,
+    /// Requests shed with `429` by the rate limiter.
+    rate_limited_total: u64,
+    /// `/search` requests that reached the handler.
+    searches_total: u64,
+    /// Upstream/target faults observed (a fetch or index failure).
+    faults_total: u64,
+    /// Seconds since the process started serving.
+    uptime_secs: u64,
+    /// Responses served from the response cache since start.
+    cache_hits: u64,
+    /// Queries ranked from scratch since start.
+    cache_misses: u64,
+    /// Cached responses currently held.
+    cache_entries: usize,
+    /// Indexed documents.
+    documents: usize,
+    /// Distinct terms.
+    terms: usize,
+    /// Total postings.
+    postings: usize,
+    /// Hex Merkle root committing the whole index.
+    index_root: String,
+    /// Protocol version.
+    protocol_version: u32,
+}
+
 /// Body for `/index`.
 #[derive(Debug, Deserialize)]
 struct IndexRequest {
@@ -314,6 +349,7 @@ async fn main() -> Result<()> {
         engine: Arc::new(Mutex::new(LocalEngine::default())),
         http,
         limiter: Arc::new(Mutex::new(limiter)),
+        metrics: Arc::new(Metrics::new()),
     };
 
     let index_html = std::path::Path::new(&cli.web_dir).join("index.html");
@@ -322,6 +358,7 @@ async fn main() -> Result<()> {
     let app = Router::new()
         .route("/health", get(health))
         .route("/stats", get(stats))
+        .route("/metrics", get(metrics))
         .route("/search", get(search))
         .route("/index", post(index_doc))
         .route("/crawl", post(crawl))
@@ -345,31 +382,41 @@ async fn main() -> Result<()> {
 
 /// Per-client rate-limit middleware: the request's source address is checked
 /// against the shared [`RateLimiter`]; an over-budget client gets `429` with a
-/// `Retry-After` header instead of reaching a handler.
+/// `Retry-After` header instead of reaching a handler. Every request is counted
+/// here too, so `/metrics` sees traffic whether or not it is shed.
+///
+/// `/health` and `/metrics` are exempt: they are the observability surface, and
+/// a limiter that blocks an operator's own scrape is self-defeating. They are
+/// still counted in `requests_total`.
 async fn rate_limit(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     request: Request,
     next: Next,
 ) -> Response {
-    let decision = {
-        let mut limiter = state.limiter.lock().expect("rate limiter lock poisoned");
-        limiter.check(addr.ip(), Instant::now())
-    };
-    if let Decision::Deny { retry_after } = decision {
-        let secs = retry_after.as_secs().max(1);
-        let mut response = (
-            StatusCode::TOO_MANY_REQUESTS,
-            Json(serde_json::json!({
-                "error": "rate limit exceeded",
-                "retry_after": secs,
-            })),
-        )
-            .into_response();
-        response
-            .headers_mut()
-            .insert(axum::http::header::RETRY_AFTER, HeaderValue::from(secs));
-        return response;
+    state.metrics.on_request();
+    let exempt = matches!(request.uri().path(), "/health" | "/metrics");
+    if !exempt {
+        let decision = {
+            let mut limiter = state.limiter.lock().expect("rate limiter lock poisoned");
+            limiter.check(addr.ip(), Instant::now())
+        };
+        if let Decision::Deny { retry_after } = decision {
+            state.metrics.on_rate_limited();
+            let secs = retry_after.as_secs().max(1);
+            let mut response = (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(serde_json::json!({
+                    "error": "rate limit exceeded",
+                    "retry_after": secs,
+                })),
+            )
+                .into_response();
+            response
+                .headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, HeaderValue::from(secs));
+            return response;
+        }
     }
     next.run(request).await
 }
@@ -401,11 +448,34 @@ async fn stats(State(state): State<AppState>) -> Json<StatsResponse> {
     })
 }
 
+/// Runtime counters and index health, for scrapers and operators.
+async fn metrics(State(state): State<AppState>) -> Json<MetricsResponse> {
+    let counters = state.metrics.snapshot();
+    let mut engine = state.engine.lock().expect("engine lock poisoned");
+    let s = engine.stats();
+    Json(MetricsResponse {
+        requests_total: counters.requests_total,
+        rate_limited_total: counters.rate_limited_total,
+        searches_total: counters.searches_total,
+        faults_total: counters.faults_total,
+        uptime_secs: counters.uptime_secs,
+        cache_hits: s.cache_hits,
+        cache_misses: s.cache_misses,
+        cache_entries: s.cache_entries,
+        documents: s.documents,
+        terms: s.terms,
+        postings: s.postings,
+        index_root: s.index_root,
+        protocol_version: PROTOCOL_VERSION,
+    })
+}
+
 /// Rank a query against the local index.
 async fn search(
     State(state): State<AppState>,
     AxumQuery(params): AxumQuery<SearchParams>,
 ) -> Json<SearchResponse> {
+    state.metrics.on_search();
     let started = Instant::now();
     let limit = params.limit.unwrap_or(10).clamp(1, 100);
     let hits = {
@@ -448,7 +518,13 @@ async fn index_doc(
     }
     let (html, fetched) = match req.html {
         Some(html) => (html, false),
-        None => (fetch(&state.http, &req.url).await?, true),
+        None => match fetch(&state.http, &req.url).await {
+            Ok(html) => (html, true),
+            Err(err) => {
+                state.metrics.on_fault();
+                return Err(err);
+            }
+        },
     };
 
     let now = now_unix();
@@ -475,7 +551,13 @@ async fn crawl(
     if req.url.trim().is_empty() {
         return Err(ApiError::bad_request("`url` is required"));
     }
-    let html = fetch(&state.http, &req.url).await?;
+    let html = match fetch(&state.http, &req.url).await {
+        Ok(html) => html,
+        Err(err) => {
+            state.metrics.on_fault();
+            return Err(err);
+        }
+    };
     let now = now_unix();
     let mut engine = state.engine.lock().expect("engine lock poisoned");
     let outcome = engine.index_page(&req.url, &html, now, None);
@@ -544,6 +626,7 @@ async fn poll_feeds(State(state): State<AppState>) -> Result<Json<PollReport>, A
         let response = match request.send().await {
             Ok(response) => response,
             Err(err) => {
+                state.metrics.on_fault();
                 results.push(FeedPoll {
                     feed_url: sub.feed_url,
                     status: "error",
@@ -566,6 +649,7 @@ async fn poll_feeds(State(state): State<AppState>) -> Result<Json<PollReport>, A
             continue;
         }
         if !response.status().is_success() {
+            state.metrics.on_fault();
             results.push(FeedPoll {
                 feed_url: sub.feed_url,
                 status: "error",
@@ -582,6 +666,7 @@ async fn poll_feeds(State(state): State<AppState>) -> Result<Json<PollReport>, A
         let feed = match parse_feed(&bytes) {
             Ok(feed) => feed,
             Err(err) => {
+                state.metrics.on_fault();
                 results.push(FeedPoll {
                     feed_url: sub.feed_url,
                     status: "error",

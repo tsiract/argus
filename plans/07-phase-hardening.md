@@ -5,8 +5,8 @@ working single node and a public, multi-operator network — so the frontier the
 [security scorecard](../docs/security.md#7-how-secured-is-argus-today--the-honest-scorecard)
 calls *"verifiable-storage research prototype"* becomes one that is safe to run.
 
-**Status:** in progress — slices 1–3 (**API abuse resistance**, **cross-node
-determinism**, **fuzzing**) landed and tested.
+**Status:** in progress — slices 1–4 (**API abuse resistance**, **cross-node
+determinism**, **fuzzing**, **observability**) landed and tested.
 
 ## Deliverables
 
@@ -39,8 +39,13 @@ determinism**, **fuzzing**) landed and tested.
   hard CI failure. It found and drove two fixes: `verify_inclusion` panicked on
   a peer-supplied proof with >64 siblings (shift overflow — now fails closed),
   and `Ledger::mint`/`credit` accepted **negative** amounts (now rejected).
-- [ ] **Observability:** a metrics endpoint (requests, hits, cache, faults) and
-  an `argus doctor` command that verifies store/index/`PeerNetwork` wiring.
+- [x] **Observability:** a `GET /metrics` endpoint on `argus-api` (runtime
+  counters — requests, rate-limited, searches, faults — plus cache hits/misses/
+  entries and index health), and an `argus doctor` command that verifies
+  storage/index/`PeerNetwork` wiring end to end and exits non-zero on failure
+  (`argus-api/src/metrics.rs`, `argus-cli` `doctor`). `/health` and `/metrics`
+  are exempt from the rate limiter so an operator can always scrape a saturated
+  node.
 - [ ] **Local devnet:** one command (or compose profile) to spin N nodes with a
   shared genesis and a scripted query across them.
 - [ ] **Frozen parameters:** reconcile every protocol constant in code with the

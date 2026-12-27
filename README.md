@@ -230,6 +230,6 @@ clean with warnings denied in CI.
 
 **Argus sees everything. Prove it, and get paid.**
 
-`MIT · © 2026 Daison P. Cariño`
+`MIT · © 2026 Saitama`
 
 </div>

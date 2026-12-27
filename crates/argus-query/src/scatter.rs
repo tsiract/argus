@@ -8,7 +8,7 @@
 //!                       PeerDirectory ──────┤ providers
 //!                       select_committee ───┤ committee (per shard)
 //!                                            ▼
-//!              PeerNetwork::request × committee × shards  (with timeouts)
+//!              PeerNetwork::request × committee × shards  (concurrent, timed)
 //!                                            │
 //!                       ResponseAggregator ◀─┘  verify proofs + corroborate
 //!                                            │
@@ -20,7 +20,7 @@
 //! recomputed on the client from corroborated evidence — so a colluding hoster
 //! can withhold or invent *nothing* that survives verification.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use argus_core::crypto::Hash;
@@ -30,6 +30,7 @@ use argus_core::{ArgusError, Result};
 use argus_index::ShardMap;
 use argus_net::{PeerDirectory, PeerNetwork};
 use argus_reputation::{Candidate, select_committee};
+use futures::stream::{FuturesUnordered, StreamExt};
 
 use crate::rank::{RankConfig, combined_score};
 use crate::{CorroboratedDoc, Fault, ResponseAggregator, ScoredDoc, scatter_set};
@@ -41,12 +42,21 @@ pub struct QueryConfig {
     pub rank: RankConfig,
     /// Minimum independent hosters that must corroborate a document.
     pub min_agreement: usize,
-    /// Hosters to ask per shard.
+    /// Hosters to ask per shard — the width `k` of the fan-out. Larger `k` buys
+    /// coverage (more independent corroboration) at the cost of more in-flight
+    /// requests; requests run concurrently, so `k` widens the fan-out but does
+    /// not serialize it.
     pub committee_size: usize,
     /// Per-request timeout; a silent hoster is a fault, not a stall.
     pub timeout: Duration,
     /// Snapshot to pin answers to (`None` accepts the responder's latest).
     pub snapshot: Option<Hash>,
+    /// Latency budget: stop collecting once this many hosters have replied per
+    /// shard (a value below `1` behaves like `1`). `None` waits for the whole
+    /// committee — maximal recall. A cutoff trades recall for latency: a
+    /// document only a slow hoster held is simply missed, never mis-reported,
+    /// and corroboration is still checked against the replies that did arrive.
+    pub early_cutoff: Option<usize>,
 }
 
 impl Default for QueryConfig {
@@ -57,6 +67,7 @@ impl Default for QueryConfig {
             committee_size: argus_core::REPUTATION_COMMITTEE_SIZE,
             timeout: Duration::from_secs(2),
             snapshot: None,
+            early_cutoff: None,
         }
     }
 }
@@ -104,10 +115,15 @@ impl<'a, N: PeerNetwork> QueryRunner<'a, N> {
 
     /// Fan a query out to each shard's committee, verify the replies, and rank.
     ///
-    /// Partial results are the norm: an unreachable, silent, or malformed
-    /// responder becomes a fault and is skipped, never blocking the query.
-    /// Returned hits are ordered by the client-side scorer, so the committee
-    /// influences *which* documents are corroborated but never the final order.
+    /// Every `(shard, hoster)` request is dispatched **concurrently**: the query
+    /// costs the slowest single reply (bounded by [`QueryConfig::timeout`]), not
+    /// the sum across the committee. Partial results are the norm: an
+    /// unreachable, silent, or malformed responder becomes a fault and is
+    /// skipped, never blocking the query. When [`QueryConfig::early_cutoff`] is
+    /// set, collection stops as soon as every non-empty shard has that many
+    /// replies and the still-pending requests are dropped. Returned hits are
+    /// ordered by the client-side scorer, so the committee influences *which*
+    /// documents are corroborated but never the final order.
     ///
     /// # Errors
     /// [`ArgusError::Codec`] if the query cannot be encoded for the wire.
@@ -122,35 +138,60 @@ impl<'a, N: PeerNetwork> QueryRunner<'a, N> {
             serde_json::to_vec(&query).map_err(|err| ArgusError::Codec(err.to_string()))?;
         let shards = scatter_set(&query, &self.shard_map);
 
+        // Resolve each shard's committee once, so the parallel dispatch and the
+        // early-cutoff bookkeeping agree on the same assignment.
+        let plan: Vec<(ShardId, Vec<NodeId>)> = shards
+            .iter()
+            .map(|shard| (*shard, self.committee_for(*shard, nonce)))
+            .collect();
+
+        // Dispatch every request at once. Each future carries its own
+        // `(shard, hoster)` tag, so replies can be matched back to their origin
+        // no matter what order they complete in.
+        let network = self.network;
+        let timeout = self.config.timeout;
+        let mut pending = FuturesUnordered::new();
+        for (shard, peers) in &plan {
+            for &peer in peers {
+                let shard = *shard;
+                let request = payload.as_slice();
+                pending.push(async move {
+                    let reply = tokio::time::timeout(timeout, network.request(peer, request)).await;
+                    (shard, peer, reply)
+                });
+            }
+        }
+
         let mut responses = Vec::new();
         let mut faults = Vec::new();
         let mut responders = BTreeSet::new();
+        let mut answered: BTreeMap<ShardId, usize> = BTreeMap::new();
 
-        for shard in &shards {
-            for peer in self.committee_for(*shard, nonce) {
-                let reply =
-                    tokio::time::timeout(self.config.timeout, self.network.request(peer, &payload))
-                        .await;
-                match reply {
-                    Ok(Ok(bytes)) => match serde_json::from_slice::<QueryResponse>(&bytes) {
-                        Ok(response) => {
-                            responders.insert(peer);
-                            responses.push(response);
-                        }
-                        Err(err) => faults.push(Fault {
-                            responder: peer,
-                            reason: format!("codec: {err}"),
-                        }),
-                    },
-                    Ok(Err(err)) => faults.push(Fault {
+        while let Some((shard, peer, reply)) = pending.next().await {
+            match reply {
+                Ok(Ok(bytes)) => match serde_json::from_slice::<QueryResponse>(&bytes) {
+                    Ok(response) => {
+                        responders.insert(peer);
+                        *answered.entry(shard).or_default() += 1;
+                        responses.push(response);
+                    }
+                    Err(err) => faults.push(Fault {
                         responder: peer,
-                        reason: err.to_string(),
+                        reason: format!("codec: {err}"),
                     }),
-                    Err(_elapsed) => faults.push(Fault {
-                        responder: peer,
-                        reason: "timeout".into(),
-                    }),
-                }
+                },
+                Ok(Err(err)) => faults.push(Fault {
+                    responder: peer,
+                    reason: err.to_string(),
+                }),
+                Err(_elapsed) => faults.push(Fault {
+                    responder: peer,
+                    reason: "timeout".into(),
+                }),
+            }
+
+            if self.reached_cutoff(&plan, &answered) {
+                break;
             }
         }
 
@@ -168,6 +209,23 @@ impl<'a, N: PeerNetwork> QueryRunner<'a, N> {
             responders: responders.len(),
             shards: shards.len(),
         })
+    }
+
+    /// Whether the latency budget is met: either no cutoff is configured, or
+    /// every shard that has a hoster to ask has produced at least that many
+    /// replies. Shards with an empty committee are trivially satisfied — they
+    /// can never yield a reply, so they must not hold the cutoff open.
+    fn reached_cutoff(
+        &self,
+        plan: &[(ShardId, Vec<NodeId>)],
+        answered: &BTreeMap<ShardId, usize>,
+    ) -> bool {
+        let Some(cutoff) = self.config.early_cutoff else {
+            return false;
+        };
+        plan.iter()
+            .filter(|(_, peers)| !peers.is_empty())
+            .all(|(shard, _)| answered.get(shard).copied().unwrap_or(0) >= cutoff.max(1))
     }
 
     /// The hosters to ask for `shard`: its providers, narrowed to a
@@ -422,5 +480,105 @@ mod tests {
         assert_eq!(outcome.hits.len(), 2);
         assert_eq!(outcome.hits[0].doc_id, a, "A must still rank first");
         assert_eq!(outcome.hits[1].doc_id, b);
+    }
+
+    /// A network whose every reply takes a fixed time, so a test can tell a
+    /// concurrent fan-out (one delay) from a serialized one (the sum).
+    struct DelayNetwork {
+        handlers: std::collections::BTreeMap<NodeId, (Vec<u8>, Duration)>,
+    }
+
+    impl PeerNetwork for DelayNetwork {
+        async fn dial(&self, multiaddr: &str) -> Result<NodeId> {
+            Ok(NodeId(Hash::of(multiaddr.as_bytes())))
+        }
+
+        async fn request(&self, peer: NodeId, _request: &[u8]) -> Result<Vec<u8>> {
+            let (reply, delay) = self
+                .handlers
+                .get(&peer)
+                .ok_or(ArgusError::UnknownPeer(peer))?;
+            tokio::time::sleep(*delay).await;
+            Ok(reply.clone())
+        }
+
+        async fn broadcast(&self, _topic: &str, _message: &[u8]) -> Result<()> {
+            Ok(())
+        }
+
+        fn peers(&self) -> Vec<NodeId> {
+            self.handlers.keys().copied().collect()
+        }
+    }
+
+    #[tokio::test]
+    async fn slow_hosters_run_concurrently_not_serially() {
+        let shard_map = ShardMap::new(16);
+        let shard = shard_map.shard_of("rust");
+        let a = DocId::new();
+
+        // Four hosters, each taking 40 ms. A concurrent fan-out is ~40 ms; a
+        // serialized one would be ~160 ms.
+        let delay = Duration::from_millis(40);
+        let mut handlers = std::collections::BTreeMap::new();
+        let mut dir = PeerDirectory::new();
+        let mut cands = Vec::new();
+        for i in 1u8..=4 {
+            let peer = node(i);
+            let resp = proved(peer, vec![hit(a, "rust", 1.0, 1)]);
+            handlers.insert(peer, (serde_json::to_vec(&resp).unwrap(), delay));
+            dir.announce(shard, peer);
+            cands.push(hoster(peer, 100));
+        }
+        let net = DelayNetwork { handlers };
+
+        let cfg = QueryConfig {
+            min_agreement: 1,
+            committee_size: 4,
+            ..QueryConfig::default()
+        };
+        let runner = QueryRunner::new(&net, &dir, shard_map, &cands, cfg);
+
+        let start = std::time::Instant::now();
+        let outcome = runner.run(&terms(), 10, 1).await.unwrap();
+        let elapsed = start.elapsed();
+
+        assert_eq!(outcome.responders, 4);
+        assert!(
+            elapsed < delay * 3,
+            "fan-out should overlap the replies; took {elapsed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn early_cutoff_stops_after_enough_replies() {
+        let shard_map = ShardMap::new(16);
+        let shard = shard_map.shard_of("rust");
+        let a = DocId::new();
+
+        let net = MockNetwork::new();
+        let mut dir = PeerDirectory::new();
+        let mut cands = Vec::new();
+        for i in 1u8..=3 {
+            let peer = node(i);
+            let resp = proved(peer, vec![hit(a, "rust", 1.0, 1)]);
+            net.add_peer(peer, serde_json::to_vec(&resp).unwrap());
+            dir.announce(shard, peer);
+            cands.push(hoster(peer, 100));
+        }
+
+        // The committee would answer three times; the budget says one suffices,
+        // so the still-pending requests are dropped rather than awaited.
+        let cfg = QueryConfig {
+            min_agreement: 1,
+            committee_size: 3,
+            early_cutoff: Some(1),
+            ..QueryConfig::default()
+        };
+        let runner = QueryRunner::new(&net, &dir, shard_map, &cands, cfg);
+        let outcome = runner.run(&terms(), 10, 1).await.unwrap();
+
+        assert_eq!(outcome.responders, 1, "cutoff stops at the first reply");
+        assert_eq!(outcome.hits.len(), 1);
     }
 }

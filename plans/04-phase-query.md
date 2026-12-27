@@ -4,12 +4,14 @@
 every hit's inclusion proof, re-ranks **client-side**, and returns a structured response
 over HTTP — the surface AI agents consume.
 
-**Status:** the network loop is wired end-to-end over `MockNetwork` —
+**Status:** complete. The network loop is wired end-to-end over `MockNetwork` —
 scatter → verify proofs → corroborate → re-rank — and observable at boot (see
 `argus-node` `demo_query`). The content-anchored `Trust(d)` term is implemented
 in the local engine (`argus-query` + `argus-api`), `argus-cli query` issues a
 real HTTP request and prints the node's JSON, and the local engine memoizes
-responses per `(query, limit, index root)`; latency tuning remains.
+responses per `(query, limit, index root)`. The network scatter now fans out
+every request concurrently with an opt-in early cutoff, so query latency is the
+slowest reply rather than the committee sum.
 
 ## Deliverables
 
@@ -46,7 +48,13 @@ responses per `(query, limit, index root)`; latency tuning remains.
       the whole index, so a re-index changes it and retires every stale entry
       automatically — no explicit flush. Hits/misses and the root surface on
       `/stats`.
-- [ ] **Latency budget:** parallel scatter, early cutoff, `k` tuning.
+- [x] **Latency budget:** the scatter loop dispatches every `(shard, hoster)`
+      request concurrently (`FuturesUnordered`), so a query costs the slowest
+      reply (bounded by `timeout`), not the committee sum. `QueryConfig::early_cutoff`
+      stops collection once each non-empty shard has enough replies and drops the
+      rest; `committee_size` is the tunable `k`. Timeouts on a silent hoster stay
+      per-request faults. Tested by
+      `scatter::tests::{slow_hosters_run_concurrently_not_serially, early_cutoff_stops_after_enough_replies}`.
 
 ## Definition of done
 

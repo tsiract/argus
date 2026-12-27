@@ -194,6 +194,7 @@ dependencies = [
  "argus-index",
  "argus-net",
  "argus-reputation",
+ "futures",
  "serde",
  "serde_json",
  "tokio",

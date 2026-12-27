@@ -29,6 +29,9 @@ quick-xml = "0.37"
 
 # --- async runtime / serving ---
 tokio = { version = "1", features = ["full"] }
+# A dynamic set of futures cannot be awaited with `tokio::join!`; `FuturesUnordered`
+# gives the scatter-gather loop a concurrent fan-out over an unbounded committee.
+futures = "0.3"
 axum = "0.7"
 tower-http = { version = "0.5", features = ["trace", "cors", "fs"] }
 

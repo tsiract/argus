@@ -3,8 +3,8 @@
 **Goal:** a hoster can durably store content, prove it persists, prove it made N distinct
 replicas, and prove it served bytes — with a deterministic slash path for each lie.
 
-**Status:** primitives present; PoSt sweep and PoRep sealing wired and tested; PoR
-settlement and the on-disk store remain.
+**Status:** primitives present; PoSt sweep, PoRep sealing, and PoR settlement wired and
+tested; the on-disk store, erasure placement, and the adversarial test suite remain.
 
 ## Deliverables
 
@@ -23,7 +23,7 @@ settlement and the on-disk store remain.
 - [x] **PoSt loop:** epoch tick → emit `Challenge` → collect `ChallengeResponse` →
       verify → emit `Meter::StorageProven` or schedule slash.
 - [x] **PoRep sealing:** derive per-replica tags at store time; persist tag → root map.
-- [ ] **PoR settlement:** consumer confirmation path → `Meter::RetrievalServed`.
+- [x] **PoR settlement:** consumer confirmation path → `Meter::RetrievalServed`.
 - [ ] **On-disk layout:** replace in-memory `BTreeMap` CAS with a real store (file + index),
       with crash-safe writes and a manifest.
 - [ ] **Erasure integration:** store `10+4` shards across distinct peers; reconstruct.

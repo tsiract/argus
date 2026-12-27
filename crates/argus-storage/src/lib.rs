@@ -17,6 +17,10 @@
 //!    (`tag_i = H(commitment ‖ replica_index ‖ hoster)`) and keep the
 //!    `tag → root` map a validator checks a replica against; a tag reused
 //!    across replicas is a [`seal::SharedTagFault`].
+//! 6. [`por`] — PoR **settlement**: the consumer confirms a delivered retrieval
+//!    (bytes match the promised hash) and it settles into a paid
+//!    [`argus_core::wire::Meter::RetrievalServed`], with self-dealing dropped
+//!    and replays caught.
 //!
 //! Durability comes from [`erasure`]: every blob is split into data + parity
 //! shards (Reed-Solomon), so losing any `parity` fraction of hosters does not
@@ -25,6 +29,7 @@
 pub mod capacity;
 pub mod cas;
 pub mod erasure;
+pub mod por;
 pub mod post;
 pub mod proofs;
 pub mod seal;
@@ -32,5 +37,6 @@ pub mod seal;
 pub use capacity::CapacityGuard;
 pub use cas::ContentStore;
 pub use erasure::ErasureConfig;
+pub use por::{RetrievalBook, RetrievalFault, RetrievalOutcome};
 pub use post::{PostConfig, PostFault, PostLoop, PostOutcome, ShardCommitment};
 pub use seal::{Seal, SealRegistry, SharedTagFault, detect_shared_tag, seal_replicas, verify_seal};

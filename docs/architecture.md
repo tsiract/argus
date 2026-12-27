@@ -100,6 +100,9 @@ pub trait PeerNetwork {
   derives per-replica **PoRep** tags at store time (`tag_i = H(commitment ‖ replica ‖ hoster)`)
   and keeps the `tag → root` map; `detect_shared_tag` catches one physical copy claimed as
   several.
+- [`por`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/por.rs)
+  settles **PoR**: the consumer confirms a delivered retrieval (bytes match the promised
+  hash) into a `Meter::RetrievalServed`, excluding self-dealing and catching replays.
 
 ## 4. Index: `argus-index`
 

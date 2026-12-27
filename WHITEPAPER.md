@@ -6,7 +6,7 @@
 
 **Version 1.0 — Draft** · Protocol `ARGUS/1` · *December 2026*
 
-`Daison P. Cariño` · MIT License
+`Saitama` · MIT License
 
 </div>
 
@@ -553,6 +553,6 @@ Summary:
 
 *Own the index. Prove the answer. Get paid for the truth.*
 
-`MIT · © 2026 Daison P. Cariño`
+`MIT · © 2026 Saitama`
 
 </div>

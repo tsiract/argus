@@ -2,7 +2,7 @@
 //!
 //! This is the production [`PeerNetwork`]; [`crate::MockNetwork`] is its
 //! in-process stand-in for tests. It speaks **QUIC** (TLS 1.3 built in) and
-//! stacks four libp2p behaviours on top:
+//! stacks five libp2p behaviours on top:
 //!
 //! - `handshake` — a `request-response` protocol carrying the signed
 //!   [`Handshake`] preamble. It is the *same-network* gate: two peers whose
@@ -13,6 +13,10 @@
 //! - `gossip` — **gossipsub**, for snapshot/announcement broadcast by topic.
 //! - `identify` — libp2p's own `identify` protocol, which yields a peer's
 //!   listen addrs and advertised protocols as soon as a connection forms.
+//! - `kad` — the **Kademlia DHT**, whose provider records answer "who holds
+//!   shard 42?" (keyed by [`ShardId`]). It is discovery layer 3: once a node
+//!   reaches one seed, the DHT makes it self-sustaining (see
+//!   `docs/bootstrap/joining-and-sync.md` §2).
 //!
 //! # Identity: two ids, deterministically linked
 //!
@@ -32,7 +36,7 @@
 //! different connection: the binding would not match, and
 //! [`Handshake::verify`] rejects it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -41,13 +45,14 @@ use async_trait::async_trait;
 use futures::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, StreamExt};
 use libp2p::gossipsub::{self, IdentTopic, MessageAuthenticity};
 use libp2p::identity::Keypair;
+use libp2p::kad::{self, store::MemoryStore};
 use libp2p::request_response::{self, ProtocolSupport};
 use libp2p::swarm::{NetworkBehaviour, SwarmEvent};
 use libp2p::{Multiaddr, PeerId, StreamProtocol, Swarm};
 use tokio::sync::{mpsc, oneshot};
 
 use argus_core::crypto::{Hash, Signer as _};
-use argus_core::ids::NodeId;
+use argus_core::ids::{NodeId, ShardId};
 use argus_core::{ArgusError, Result};
 
 use crate::PeerNetwork;
@@ -60,6 +65,10 @@ use crate::signer::Ed25519Signer;
 const HANDSHAKE_PROTOCOL: StreamProtocol = StreamProtocol::new("/argus/handshake/1");
 /// `request-response` protocol for opaque application payloads.
 const WIRE_PROTOCOL: StreamProtocol = StreamProtocol::new("/argus/wire/1");
+/// Kademlia DHT protocol — provider records keyed by `ShardId`.
+const KAD_PROTOCOL: StreamProtocol = StreamProtocol::new("/argus/kad/1");
+/// Domain separation for shard provider-record keys in the DHT.
+const SHARD_KEY_DOMAIN: &[u8] = b"argus-shard-provider-v1";
 /// Protocol version string advertised over libp2p `identify`.
 const IDENTIFY_PROTOCOL: &str = "/argus/1";
 /// Agent version advertised over libp2p `identify`.
@@ -161,15 +170,16 @@ async fn write_frame<T: AsyncWrite + Unpin + Send>(io: &mut T, body: &[u8]) -> s
     Ok(())
 }
 
-/// The combined behaviour: handshake + wire `request-response`, gossipsub, and
-/// identify. `#[derive(NetworkBehaviour)]` generates the `ToSwarm` event enum
-/// (`BehaviourEvent`) whose variants mirror these fields.
+/// The combined behaviour: handshake + wire `request-response`, gossipsub,
+/// identify, and the Kademlia DHT. `#[derive(NetworkBehaviour)]` generates the
+/// `ToSwarm` event enum (`BehaviourEvent`) whose variants mirror these fields.
 #[derive(NetworkBehaviour)]
 struct Behaviour {
     handshake: request_response::Behaviour<FramedCodec>,
     wire: request_response::Behaviour<FramedCodec>,
     gossip: gossipsub::Behaviour,
     identify: libp2p::identify::Behaviour,
+    kad: kad::Behaviour<MemoryStore>,
 }
 
 impl Behaviour {
@@ -196,11 +206,23 @@ impl Behaviour {
             libp2p::identify::Config::new(IDENTIFY_PROTOCOL.to_owned(), key.public())
                 .with_agent_version(AGENT_VERSION.to_owned()),
         );
+        // The DHT is argus's own network — provider records are `ShardId → peers`.
+        // A node that listens is a server: it answers DHT queries from the peers
+        // that reach it (a hoster must serve provider lookups for its shards).
+        // Auto-mode would keep a node behind NAT a client forever, so we set it.
+        let peer_id = key.public().to_peer_id();
+        let mut kad = kad::Behaviour::with_config(
+            peer_id,
+            MemoryStore::new(peer_id),
+            kad::Config::new(KAD_PROTOCOL),
+        );
+        kad.set_mode(Some(kad::Mode::Server));
         Ok(Self {
             handshake,
             wire,
             gossip,
             identify,
+            kad,
         })
     }
 }
@@ -288,6 +310,8 @@ impl Libp2pNetwork {
             pending_dials: HashMap::new(),
             pending_handshakes: HashMap::new(),
             pending_requests: HashMap::new(),
+            pending_provides: HashMap::new(),
+            pending_provider_queries: HashMap::new(),
             listen_addrs: Arc::clone(&listen_addrs),
             received: Arc::clone(&received),
             nonce_counter: AtomicU64::new(0),
@@ -354,6 +378,66 @@ impl Libp2pNetwork {
         response
             .await
             .map_err(|_| ArgusError::NotReady("libp2p driver dropped the subscribe".to_owned()))?
+    }
+
+    /// Announce this node as a provider of `shard` in the Kademlia DHT.
+    ///
+    /// Publishes a provider record (`ShardId → peers`) so a query node can
+    /// resolve "who holds shard 42?" without a hardcoded directory.
+    ///
+    /// # Errors
+    /// [`ArgusError::NotReady`] if the driver task has stopped or the local
+    /// provider store rejected the record.
+    pub async fn provide_shard(&self, shard: ShardId) -> Result<()> {
+        let (reply, response) = oneshot::channel();
+        self.commands
+            .send(Command::ProvideShard { shard, reply })
+            .map_err(|_| ArgusError::NotReady("libp2p driver task has stopped".to_owned()))?;
+        response
+            .await
+            .map_err(|_| ArgusError::NotReady("libp2p driver dropped the provide".to_owned()))?
+    }
+
+    /// Resolve the nodes that hold `shard` through the DHT.
+    ///
+    /// Each holder found that this node has already authenticated is recorded in
+    /// the peer directory; the returned list is those holders' Argus [`NodeId`]s.
+    /// (A provider is only attributed once its handshake has linked its
+    /// libp2p `PeerId` to a `NodeId`.)
+    ///
+    /// # Errors
+    /// [`ArgusError::NotReady`] if the driver task has stopped.
+    pub async fn find_shard_providers(&self, shard: ShardId) -> Result<Vec<NodeId>> {
+        let (reply, response) = oneshot::channel();
+        self.commands
+            .send(Command::FindProviders { shard, reply })
+            .map_err(|_| ArgusError::NotReady("libp2p driver task has stopped".to_owned()))?;
+        response
+            .await
+            .map_err(|_| ArgusError::NotReady("libp2p driver dropped the query".to_owned()))?
+    }
+
+    /// Dial a seed address that may omit the `/p2p/<peerid>` suffix.
+    ///
+    /// A hardcoded or DNS-resolved seed (`/dns4/host/udp/4001/quic-v1`) does not
+    /// name a peer id, so this is best-effort: the dial is accepted and the
+    /// handshake completes asynchronously once the connection forms, at which
+    /// point the peer joins [`peers`](PeerNetwork::peers).
+    ///
+    /// # Errors
+    /// [`ArgusError::Codec`] for a malformed multiaddr, or [`ArgusError::NotReady`]
+    /// if the driver task has stopped or the swarm refused the dial.
+    pub async fn bootstrap(&self, addr: &str) -> Result<()> {
+        let (reply, response) = oneshot::channel();
+        self.commands
+            .send(Command::Bootstrap {
+                addr: addr.to_owned(),
+                reply,
+            })
+            .map_err(|_| ArgusError::NotReady("libp2p driver task has stopped".to_owned()))?;
+        response
+            .await
+            .map_err(|_| ArgusError::NotReady("libp2p driver dropped the bootstrap".to_owned()))?
     }
 }
 
@@ -431,6 +515,29 @@ enum Command {
         topic: String,
         reply: oneshot::Sender<Result<()>>,
     },
+    /// Announce the local node as a provider of a shard in the DHT.
+    ProvideShard {
+        shard: ShardId,
+        reply: oneshot::Sender<Result<()>>,
+    },
+    /// Look up the providers of a shard in the DHT.
+    FindProviders {
+        shard: ShardId,
+        reply: oneshot::Sender<Result<Vec<NodeId>>>,
+    },
+    /// Dial a seed address that may omit a `/p2p/<peerid>` suffix.
+    Bootstrap {
+        addr: String,
+        reply: oneshot::Sender<Result<()>>,
+    },
+}
+
+/// In-flight DHT provider lookup: the shard asked about and the holders found
+/// so far (as authenticated [`NodeId`]s), answered when the query finishes.
+struct ProviderQuery {
+    shard: ShardId,
+    found: BTreeSet<NodeId>,
+    reply: oneshot::Sender<Result<Vec<NodeId>>>,
 }
 
 /// The background task owning the [`Swarm`].
@@ -445,6 +552,8 @@ struct Driver {
     pending_handshakes: HashMap<request_response::OutboundRequestId, PeerId>,
     pending_requests:
         HashMap<request_response::OutboundRequestId, oneshot::Sender<Result<Vec<u8>>>>,
+    pending_provides: HashMap<kad::QueryId, oneshot::Sender<Result<()>>>,
+    pending_provider_queries: HashMap<kad::QueryId, ProviderQuery>,
     listen_addrs: Arc<Mutex<Vec<String>>>,
     received: Arc<Mutex<Vec<Broadcast>>>,
     nonce_counter: AtomicU64,
@@ -492,7 +601,61 @@ impl Driver {
                         .map_err(|e| ArgusError::NotReady(format!("gossip subscribe: {e}"))),
                 );
             }
+            Command::ProvideShard { shard, reply } => self.start_provide(shard, reply),
+            Command::FindProviders { shard, reply } => self.start_find_providers(shard, reply),
+            Command::Bootstrap { addr, reply } => {
+                let outcome = addr
+                    .parse::<Multiaddr>()
+                    .map_err(|e| ArgusError::Codec(format!("invalid multiaddr: {addr}: {e}")))
+                    .and_then(|multiaddr| {
+                        self.swarm
+                            .dial(multiaddr)
+                            .map_err(|e| ArgusError::NotReady(format!("dial {addr}: {e}")))
+                    });
+                let _ = reply.send(outcome);
+            }
         }
+    }
+
+    /// Announce the local node as a provider of `shard` in the DHT.
+    fn start_provide(&mut self, shard: ShardId, reply: oneshot::Sender<Result<()>>) {
+        match self
+            .swarm
+            .behaviour_mut()
+            .kad
+            .start_providing(shard_record_key(shard))
+        {
+            Ok(query_id) => {
+                self.pending_provides.insert(query_id, reply);
+            }
+            Err(error) => {
+                let _ = reply.send(Err(ArgusError::NotReady(format!(
+                    "kad start_providing: {error}"
+                ))));
+            }
+        }
+    }
+
+    /// Start a DHT lookup for the holders of `shard`; the reply completes when
+    /// the query finishes (see [`Driver::on_kad_event`]).
+    fn start_find_providers(
+        &mut self,
+        shard: ShardId,
+        reply: oneshot::Sender<Result<Vec<NodeId>>>,
+    ) {
+        let query_id = self
+            .swarm
+            .behaviour_mut()
+            .kad
+            .get_providers(shard_record_key(shard));
+        self.pending_provider_queries.insert(
+            query_id,
+            ProviderQuery {
+                shard,
+                found: BTreeSet::new(),
+                reply,
+            },
+        );
     }
 
     fn start_dial(&mut self, addr: &str, reply: oneshot::Sender<Result<NodeId>>) {
@@ -669,6 +832,66 @@ impl Driver {
                     sink.push((message.topic.to_string(), message.data));
                 }
             }
+            SwarmEvent::Behaviour(BehaviourEvent::Identify(
+                libp2p::identify::Event::Received { peer_id, info, .. },
+            )) => self.on_identify(peer_id, info),
+            SwarmEvent::Behaviour(BehaviourEvent::Kad(event)) => self.on_kad_event(event),
+            _ => {}
+        }
+    }
+
+    /// Feed a peer's advertised listen addresses into the DHT routing table.
+    ///
+    /// Kademlia learns no addresses on its own; `identify` is libp2p's source of
+    /// a connected peer's dialable addresses, so wiring it here is what lets the
+    /// DHT reach peers beyond the first seeds.
+    fn on_identify(&mut self, peer_id: PeerId, info: libp2p::identify::Info) {
+        for addr in info.listen_addrs {
+            self.swarm.behaviour_mut().kad.add_address(&peer_id, addr);
+        }
+    }
+
+    /// Advance the discovery service from DHT query progress: record shard
+    /// providers we can attribute to an authenticated peer, and answer the
+    /// pending caller when a query finishes.
+    fn on_kad_event(&mut self, event: kad::Event) {
+        let kad::Event::OutboundQueryProgressed {
+            id, result, step, ..
+        } = event
+        else {
+            return;
+        };
+        match result {
+            kad::QueryResult::StartProviding(result) => {
+                if step.last {
+                    if let Some(reply) = self.pending_provides.remove(&id) {
+                        let _ = reply.send(result.map(|_| ()).map_err(|error| {
+                            ArgusError::NotReady(format!("kad start_providing: {error}"))
+                        }));
+                    }
+                }
+            }
+            kad::QueryResult::GetProviders(result) => {
+                if let Ok(kad::GetProvidersOk::FoundProviders { providers, .. }) = result {
+                    let Some(shard) = self.pending_provider_queries.get(&id).map(|q| q.shard)
+                    else {
+                        return;
+                    };
+                    for peer in providers {
+                        if let Some(node) = self.peer_to_node.get(&peer).copied() {
+                            self.discovery.learn_provider(shard, node);
+                            if let Some(query) = self.pending_provider_queries.get_mut(&id) {
+                                query.found.insert(node);
+                            }
+                        }
+                    }
+                }
+                if step.last {
+                    if let Some(query) = self.pending_provider_queries.remove(&id) {
+                        let _ = query.reply.send(Ok(query.found.into_iter().collect()));
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -749,6 +972,16 @@ fn peer_id_of(addr: &Multiaddr) -> Option<PeerId> {
     })
 }
 
+/// The DHT key a shard's provider records live under: a domain-separated,
+/// big-endian encoding of the shard id, so `ShardId(7)` on every node maps to
+/// the same key (and never collides with another record class).
+fn shard_record_key(shard: ShardId) -> kad::RecordKey {
+    let mut key = Vec::with_capacity(SHARD_KEY_DOMAIN.len() + 2);
+    key.extend_from_slice(SHARD_KEY_DOMAIN);
+    key.extend_from_slice(&shard.0.to_be_bytes());
+    kad::RecordKey::new(&key)
+}
+
 /// A binding both ends of a connection compute identically: the hash of the
 /// ordered pair of the two libp2p `PeerId`s.
 fn connection_binding(local: &PeerId, remote: &PeerId) -> [u8; 32] {
@@ -798,6 +1031,30 @@ mod tests {
                 return true;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        false
+    }
+
+    /// Poll until `net` has authenticated `want` as a peer, or give up.
+    async fn wait_for_peer(net: &Libp2pNetwork, want: NodeId) -> bool {
+        for _ in 0..200 {
+            if net.peers().contains(&want) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        false
+    }
+
+    /// Query the DHT for `shard`'s holders until `want` appears, or give up.
+    async fn wait_for_providers(net: &Libp2pNetwork, shard: ShardId, want: NodeId) -> bool {
+        for _ in 0..60 {
+            if let Ok(found) = net.find_shard_providers(shard).await {
+                if found.contains(&want) {
+                    return true;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
         false
     }
@@ -854,5 +1111,46 @@ mod tests {
 
         // The handshake gate drops the connection: dial never yields an id.
         assert!(alice.dial(&dial_addr).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_seed_without_a_peer_id_can_be_dialed() {
+        let alice = Libp2pNetwork::new(config(9)).await.expect("alice");
+        let bob = Libp2pNetwork::new(config(10)).await.expect("bob");
+
+        // A raw listen address carries no `/p2p/<peerid>` suffix — exactly the
+        // shape of a hardcoded or DNS-resolved seed.
+        let alice_addr = wait_for_listen(&alice).await;
+        assert!(!alice_addr.contains("/p2p/"));
+
+        bob.bootstrap(&alice_addr).await.expect("bootstrap seed");
+        assert!(
+            wait_for_peer(&bob, alice.node_id()).await,
+            "bob never authenticated alice from a suffix-less seed"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_shard_resolves_to_its_provider_over_the_dht() {
+        let alice = Libp2pNetwork::new(config(11)).await.expect("alice");
+        let bob = Libp2pNetwork::new(config(12)).await.expect("bob");
+
+        // Bob dials alice, learning her NodeId and seeding both routing tables.
+        let alice_addr = wait_for_listen(&alice).await;
+        let dial_addr = format!("{alice_addr}/p2p/{}", alice.local_peer_id());
+        let alice_node = bob.dial(&dial_addr).await.expect("bob dials alice");
+        assert!(wait_for_peer(&bob, alice_node).await);
+
+        // Alice announces she holds shard 7.
+        alice
+            .provide_shard(ShardId(7))
+            .await
+            .expect("provide shard");
+
+        // Bob resolves "who holds shard 7?" through the DHT.
+        assert!(
+            wait_for_providers(&bob, ShardId(7), alice_node).await,
+            "bob never resolved shard 7 to alice"
+        );
     }
 }

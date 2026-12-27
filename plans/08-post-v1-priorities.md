@@ -66,10 +66,13 @@ flowchart LR
   can answer "who holds shard 42?".
 - **Deliverables:** a DNS-seed resolver and Kademlia **provider records** keyed by `ShardId`.
 - **Tasks:**
-  - [ ] `argus-net` — Kademlia behaviour; publish/query provider records for shards.
-  - [ ] `argus-net` — DNS seed resolution feeding `GenesisSpec.seeds`/`dns_seeds`.
-  - [ ] `argus-net` — drive `PeerDirectory`/`DiscoveryService` from swarm events (they are
-    already transport-agnostic).
+  - [x] `argus-net` — Kademlia behaviour; publish/query provider records for shards (keyed by
+    `ShardId`; a two-node test resolves a shard to its holder over the DHT).
+  - [x] `argus-net` — DNS seed resolution feeding `GenesisSpec.seeds`/`dns_seeds`
+    (`dial_targets` expands DNS seeds to `/dnsaddr/<name>`, resolved by libp2p's `dns`
+    transport; seeds without a `/p2p/<peerid>` suffix now dial).
+  - [x] `argus-net` — drive `PeerDirectory`/`DiscoveryService` from swarm events (identify feeds
+    the DHT routing table; DHT `GetProviders` feeds `learn_provider`).
 - **Done when:** a fresh node reaches peers with the hardcoded seed list unreachable (DNS +
   DHT only), and resolves a shard to its holders.
 - **Risks:** eclipse attacks → P7; DHT sizing at scale → cap and diversity rules.

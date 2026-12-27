@@ -63,6 +63,7 @@ libp2p = { version = "0.54", features = [
     "gossipsub",
     "request-response",
     "identify",
+    "kad",
 ] }
 # The libp2p `Codec` trait is declared with `#[async_trait]`, so implementing it
 # needs the attribute macro in scope.

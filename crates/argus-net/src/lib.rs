@@ -28,6 +28,7 @@ pub mod discovery;
 pub mod genesis;
 pub mod handshake;
 pub mod keyfile;
+pub mod seeds;
 pub mod signer;
 
 #[cfg(feature = "libp2p")]
@@ -39,6 +40,7 @@ pub use handshake::{HANDSHAKE_BYTES, HANDSHAKE_MAGIC, Handshake};
 pub use keyfile::load_or_create_signer;
 #[cfg(feature = "libp2p")]
 pub use libp2p_transport::{Libp2pConfig, Libp2pNetwork};
+pub use seeds::dial_targets;
 pub use signer::{ED25519_KEY_BYTES, ED25519_SIGNATURE_BYTES, Ed25519Signer, Ed25519Verifier};
 
 /// A request/response + broadcast network abstraction.

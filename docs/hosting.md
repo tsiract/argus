@@ -61,9 +61,11 @@ NAS, or a Raspberry Pi can host — which is the point.
 3. **An earnings & health view.** Uptime, PoSt pass rate, and slashes in one place — because
    "why should I host?" is answered by a transparent number, and there is no UI for the money today.
 4. **One-command join.** A wizard that generates the key, stakes, and starts the node.
-5. **(Network, prerequisite)** Discovery is still missing: DNS seeds + DHT provider
-   records are not implemented (the QUIC transport itself now ships, behind the
-   `libp2p` feature) — ([diagrams.md §2](diagrams.md), [security.md §8](security.md)).
+5. **(Network, prerequisite — now shipped)** Discovery is implemented: seed multiaddrs, DNS
+   seeds, and DHT provider records (`ShardId → peers`) all ship in `argus-net`, behind the
+   `libp2p` feature, alongside the QUIC transport ([diagrams.md §2](diagrams.md),
+   [security.md §8](security.md)). The remaining network work is the daemon's per-request
+   serving handlers and the public-testnet launch.
 
 ## The honest gate
 

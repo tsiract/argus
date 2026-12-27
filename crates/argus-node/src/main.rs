@@ -396,14 +396,25 @@ async fn boot_network(cli: &Cli, config: &NodeConfig) -> Result<()> {
         tracing::info!(address = %dialable, "wire listening");
     }
 
-    // Dial explicit targets first, then configured seeds, then the genesis seeds.
+    // Dial explicit `--dial` targets (which name a peer id), then the
+    // configured and genesis seeds. Seeds may lack a `/p2p/<peerid>` suffix
+    // (a hardcoded `/dns4/…` or a DNS-resolved `/dnsaddr/…`), so those go
+    // through the best-effort `bootstrap` path and complete their handshake
+    // asynchronously once connected.
     let mut targets = cli.dial.clone();
     targets.extend(config.seeds.iter().cloned());
-    targets.extend(genesis.all_seeds());
+    targets.extend(argus_net::dial_targets(&genesis));
     for target in targets {
-        match net.dial(&target).await {
-            Ok(peer) => tracing::info!(peer = %peer, %target, "wire dialed"),
-            Err(error) => tracing::warn!(%target, %error, "wire dial failed"),
+        if target.contains("/p2p/") {
+            match net.dial(&target).await {
+                Ok(peer) => tracing::info!(peer = %peer, %target, "wire dialed"),
+                Err(error) => tracing::warn!(%target, %error, "wire dial failed"),
+            }
+        } else {
+            match net.bootstrap(&target).await {
+                Ok(()) => tracing::info!(%target, "wire seed dialed"),
+                Err(error) => tracing::warn!(%target, %error, "wire seed dial failed"),
+            }
         }
     }
 

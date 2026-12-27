@@ -184,8 +184,9 @@ Ordered roughly by security impact:
    seed; its origin is not implemented.
 4. **Real BFT consensus** — only quorum math; no propose/vote/commit rounds
    ([lib.rs](../crates/argus-consensus/src/lib.rs)).
-5. **libp2p transport's serving half** — the QUIC wire ships (`Libp2pNetwork`); the daemon's
-   per-request Query/Challenge/`CrawledDoc` handlers and live discovery are not wired.
+5. **libp2p transport's serving half** — the QUIC wire ships (`Libp2pNetwork`), and live
+   discovery now does too (seeds → DNS → Kademlia DHT provider records, keyed by `ShardId`);
+   the daemon's per-request Query/Challenge/`CrawledDoc` handlers are not wired.
 6. **Cross-crawler PoC resolver** — PoC *signature* admission is shipped
    ([poc.rs](../crates/argus-crawler/src/poc.rs)); the two-crawler disagreement / challenge
    window is spec only.

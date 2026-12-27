@@ -160,8 +160,10 @@ flowchart TD
     seeds -. "reach ONE live peer" .-> kad
 ```
 
-> Today only layer 1's *data* exists (`GenesisSpec.seeds`). The DHT, DNS resolver, and network
-> loop are the libp2p work (§10, item iii).
+> The three layers now ship behind the `libp2p` feature: hardcoded and DNS seeds are dialed at
+> boot ([`seeds::dial_targets`](../crates/argus-net/src/seeds.rs)), and the Kademlia DHT publishes
+> and resolves `ShardId → peers` provider records. The daemon's per-request serving handlers are
+> the remaining libp2p work (§10, item iii).
 
 ---
 

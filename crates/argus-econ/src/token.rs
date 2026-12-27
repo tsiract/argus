@@ -106,9 +106,9 @@ impl std::fmt::Display for Obol {
 mod tests {
     use super::*;
 
-    /// Proposed epoch duration (WHITEPAPER §15), used only to express the
-    /// emission horizon in wall-clock years.
-    const EPOCH_SECS: u64 = 600;
+    // The frozen epoch length comes from the protocol constants (WHITEPAPER §15)
+    // rather than a local copy, so the emission horizon tracks the real window.
+    use argus_core::time::EPOCH_SECS;
     const SECS_PER_YEAR: u64 = 365 * 24 * 60 * 60;
     const CENTURY_EPOCHS: u64 = 100 * SECS_PER_YEAR / EPOCH_SECS;
 

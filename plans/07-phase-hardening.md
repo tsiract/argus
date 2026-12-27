@@ -5,8 +5,9 @@ working single node and a public, multi-operator network — so the frontier the
 [security scorecard](../docs/security.md#7-how-secured-is-argus-today--the-honest-scorecard)
 calls *"verifiable-storage research prototype"* becomes one that is safe to run.
 
-**Status:** in progress — slices 1–5 (**API abuse resistance**, **cross-node
-determinism**, **fuzzing**, **observability**, **local devnet**) landed and tested.
+**Status:** in progress — slices 1–6 (**API abuse resistance**, **cross-node
+determinism**, **fuzzing**, **observability**, **local devnet**, **frozen
+parameters**) landed and tested.
 
 ## Deliverables
 
@@ -53,8 +54,15 @@ determinism**, **fuzzing**, **observability**, **local devnet**) landed and test
   `scripts/devnet.sh` waits for health, seeds one corpus into every node, queries
   the term across the whole devnet, and asserts every node agrees on the network
   id and the top hit.
-- [ ] **Frozen parameters:** reconcile every protocol constant in code with the
-  white paper; freeze and document the v1 set.
+- [x] **Frozen parameters:** the white paper's §15 table is now the authoritative,
+  *complete* v1 set and the code matches it. Named constants were added where the
+  paper specified a value the code only had inline or at call sites
+  (`EPOCH_SECS` = 600 s, `QUORUM_FRACTION` = ⅔, `MAINNET_SHARD_COUNT` /
+  `LOCAL_SHARD_COUNT`). The one genuine drift — the paper's `S = 2^16` against the
+  code's `4096` in a `u16` count — was fixed by widening the shard *count* to
+  `u32` and freezing mainnet at `2^16` (exactly the `u16` shard-id space). A
+  `frozen_params` integration test in `argus-node` pins every value against the
+  paper, so code ↔ paper drift is a CI failure.
 - [ ] **External audit:** schedule an independent review of the proof and
   consensus layers before mainnet (out-of-band gate).
 

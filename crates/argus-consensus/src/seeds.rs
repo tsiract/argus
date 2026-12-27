@@ -173,7 +173,7 @@ mod tests {
         // single seed can finalize a commit on its own.
         let seeds = SeedSet::new([node(1), node(2), node(3)]);
         let base = seeds.admit(BootstrapPhase::Genesis, Vec::new());
-        let committee = crate::Committee::new(base, 2.0 / 3.0);
+        let committee = crate::Committee::new(base, crate::QUORUM_FRACTION);
         assert!(!committee.has_quorum(&[node(1)]));
         assert!(committee.has_quorum(&[node(1), node(2)]));
     }

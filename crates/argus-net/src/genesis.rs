@@ -74,7 +74,10 @@ pub struct GenesisSpec {
     /// Hash of the genesis block (founding stake distribution + parameters).
     pub genesis_block: Hash,
     /// Shard count, fixed at genesis so term→shard placement is globally agreed.
-    pub shard_count: u16,
+    ///
+    /// Frozen at [`argus_core::MAINNET_SHARD_COUNT`] for the canonical network;
+    /// a `u32` so the `2^16` count is representable (shard ids stay `u16`).
+    pub shard_count: u32,
 }
 
 impl GenesisSpec {
@@ -94,7 +97,7 @@ impl GenesisSpec {
             dns_seeds: vec!["_argus._udp.seed.argus.network".to_owned()],
             root_snapshot: Hash::of(b"argus-mainnet:root-snapshot"),
             genesis_block: Hash::of(b"argus-mainnet:genesis-block"),
-            shard_count: 4096,
+            shard_count: argus_core::MAINNET_SHARD_COUNT,
         }
     }
 
@@ -111,7 +114,7 @@ impl GenesisSpec {
             dns_seeds: Vec::new(),
             root_snapshot: Hash::of(name.as_bytes()),
             genesis_block: Hash::of(name.as_bytes()),
-            shard_count: 16,
+            shard_count: argus_core::LOCAL_SHARD_COUNT,
         }
     }
 

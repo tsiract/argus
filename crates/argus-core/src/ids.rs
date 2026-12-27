@@ -64,12 +64,17 @@ impl fmt::Debug for NodeId {
 pub struct ShardId(pub u16);
 
 impl ShardId {
-    /// Map a term hash onto one of `shard_count` shards, round-robin over the
-    /// high bits of the hash. Kept deliberately simple and deterministic so
-    /// every node agrees on placement without coordination.
+    /// Map a term hash onto one of `shard_count` shards (`H(term) mod S`). Kept
+    /// deliberately simple and deterministic so every node agrees on placement
+    /// without coordination.
+    ///
+    /// `shard_count` is a `u32` so the frozen mainnet count
+    /// ([`crate::MAINNET_SHARD_COUNT`] = `2^16`) is representable, but every
+    /// result is a valid `u16` shard id — the count is clamped to `2^16`.
     #[must_use]
-    pub fn of_term(term: TermHash, shard_count: u16) -> Self {
-        Self((term.0 % u64::from(shard_count)) as u16)
+    pub fn of_term(term: TermHash, shard_count: u32) -> Self {
+        let count = u64::from(shard_count.clamp(1, u32::from(u16::MAX) + 1));
+        Self((term.0 % count) as u16)
     }
 }
 

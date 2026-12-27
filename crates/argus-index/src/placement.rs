@@ -32,7 +32,7 @@ pub const DEFAULT_REPLICAS_PER_SHARD: usize = 3;
 /// A deterministic, persistable assignment of shards to their custodians.
 #[derive(Clone, Debug, Default)]
 pub struct ShardPlacement {
-    shard_count: u16,
+    shard_count: u32,
     custodians: BTreeMap<ShardId, Vec<NodeId>>,
 }
 
@@ -40,7 +40,7 @@ pub struct ShardPlacement {
 /// valid JSON (object keys must be strings).
 #[derive(Serialize, Deserialize)]
 struct PlacementFile {
-    shard_count: u16,
+    shard_count: u32,
     entries: Vec<(u16, Vec<NodeId>)>,
 }
 
@@ -51,7 +51,7 @@ impl ShardPlacement {
     /// The assignment is deterministic and independent of the input order, so
     /// two nodes that know the same hoster set derive the same placement.
     #[must_use]
-    pub fn assign(shard_count: u16, hosters: &[NodeId], replicas: usize) -> Self {
+    pub fn assign(shard_count: u32, hosters: &[NodeId], replicas: usize) -> Self {
         let mut distinct: Vec<NodeId> = Vec::new();
         for &hoster in hosters {
             if !distinct.contains(&hoster) {
@@ -62,7 +62,7 @@ impl ShardPlacement {
         let count = shard_count.max(1);
         let mut custodians = BTreeMap::new();
         for i in 0..count {
-            let shard = ShardId(i);
+            let shard = ShardId(i as u16);
             let mut ranked = distinct.clone();
             ranked.sort_by(|a, b| score(shard, b).cmp(&score(shard, a)).then_with(|| a.cmp(b)));
             ranked.truncate(replicas);
@@ -78,7 +78,7 @@ impl ShardPlacement {
 
     /// Place every shard over the peers a [`PeerDirectory`] already knows.
     #[must_use]
-    pub fn from_directory(directory: &PeerDirectory, shard_count: u16, replicas: usize) -> Self {
+    pub fn from_directory(directory: &PeerDirectory, shard_count: u32, replicas: usize) -> Self {
         Self::assign(shard_count, directory.all(), replicas)
     }
 
@@ -94,7 +94,7 @@ impl ShardPlacement {
 
     /// The shard count this placement was built over.
     #[must_use]
-    pub const fn shard_count(&self) -> u16 {
+    pub const fn shard_count(&self) -> u32 {
         self.shard_count
     }
 

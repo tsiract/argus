@@ -8,13 +8,13 @@ use argus_core::ids::{ShardId, TermHash};
 /// `shard_count`, so routing needs no lookup table.
 #[derive(Clone, Copy, Debug)]
 pub struct ShardMap {
-    shard_count: u16,
+    shard_count: u32,
 }
 
 impl ShardMap {
     /// Create a map over `shard_count` shards (at least 1).
     #[must_use]
-    pub fn new(shard_count: u16) -> Self {
+    pub fn new(shard_count: u32) -> Self {
         Self {
             shard_count: shard_count.max(1),
         }
@@ -22,7 +22,7 @@ impl ShardMap {
 
     /// Number of shards.
     #[must_use]
-    pub const fn shard_count(&self) -> u16 {
+    pub const fn shard_count(&self) -> u32 {
         self.shard_count
     }
 

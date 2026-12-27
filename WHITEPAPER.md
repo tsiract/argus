@@ -490,20 +490,43 @@ committed `index_root`. No node holds the whole index; the network does.
 
 ## 15. Parameters
 
-| Symbol | Meaning | Default |
-|---|---|---|
-| `PROTOCOL_VERSION` | wire version | `1` |
-| `REPUTATION_COMMITTEE_SIZE` | mature committee | `15` |
-| `BOOTSTRAP_MIN_COMMITTEE_SIZE` | genesis committee | `3` |
-| Shards `S` | term-shard count | `2^16` |
-| Erasure | RS data + parity | `10 + 4` |
-| Epoch | commit window | `600 s` (proposed) |
-| Quorum | finality threshold | `⅔ stake` |
-| Total supply | OBOL | `1e9 OBOL` |
-| µ per OBOL | denomination | `1e6` |
+The **frozen v1 parameter set**. Every value below is a `pub const` (or a genesis
+field) in the crate named in the last column; the code's copy of this table is
+pinned by the `frozen_params` test in `argus-node`, so changing a constant
+without amending this table fails CI — and the table cannot drift from the code
+unnoticed. These are consensus and economic values fixed at genesis: tuning any
+of them is a hard-fork decision, not a runtime option.
 
-Values marked *proposed* are set in the corresponding plan and may be tuned by governance
-within hard bounds.
+| Symbol | Meaning | Frozen v1 | Code |
+|---|---|---|---|
+| `PROTOCOL_VERSION` | wire version | `1` | `argus-core` |
+| `REPUTATION_COMMITTEE_SIZE` | mature committee size | `15` | `argus-core` |
+| `BOOTSTRAP_MIN_COMMITTEE_SIZE` | genesis committee size | `3` | `argus-core` |
+| `MAINNET_SHARD_COUNT` (`S`) | term-shard count | `2^16` | `argus-core` / genesis |
+| `LOCAL_SHARD_COUNT` | throwaway local network | `16` | `argus-core` |
+| `EPOCH_SECS` | commit window | `600 s` | `argus-core` |
+| `QUORUM_FRACTION` | finality threshold | `⅔ stake` | `argus-consensus` |
+| `ErasureConfig` | RS data + parity | `10 + 4` | `argus-storage` |
+| `DEFAULT_REPLICAS_PER_SHARD` | custodians per shard | `3` | `argus-index` |
+| `MIN_STAKE_PER_PEER_MICRO` | stake floor to join | `100 OBOL` | `argus-core` |
+| `SEED_PRIVILEGE_STAKE` | bootstrap seed weight | `1_000` | `argus-consensus` |
+| `MIN_ANSWER_STAKE_MICRO` | stake floor to answer | `10 OBOL` | `argus-reputation` |
+| `DEFAULT_TICKET_DIFFICULTY_BITS` | registration proof-of-work | `16` bits | `argus-reputation` |
+| `GROWTH_STABLE_EPOCHS` | Genesis → Growth window | `8` | `argus-core` |
+| `MATURE_STABLE_EPOCHS` | Growth → Mature window | `16` | `argus-core` |
+| `GENESIS_EPOCH_SUBSIDY_MICRO` | emission at genesis | `5 000 OBOL` | `argus-econ` |
+| `HALVING_INTERVAL_EPOCHS` | epochs per halving | `4 000 000` | `argus-econ` |
+| `MATURE_TAIL_DIVISOR` | mature-tail emission divisor | `1 000 000` | `argus-econ` |
+| `TOTAL_SUPPLY_MICRO` | OBOL supply cap | `1e9 OBOL` | `argus-econ` |
+| `MICRO_PER_OBOL` | denomination | `1e6` | `argus-econ` |
+| `DEFAULT_DECAY` | per-epoch reputation retention | `0.9` | `argus-reputation` |
+| `PAGE_WEIGHT` | page-vs-site quality blend | `0.65` | `argus-query` |
+
+The shard id space is `u16`, so `MAINNET_SHARD_COUNT` is exactly `2^16` — every
+shard id stays representable — and the count is carried in the genesis record so
+term→shard placement is globally agreed. The two bootstrap-ramp windows
+(`GROWTH_STABLE_EPOCHS`, `MATURE_STABLE_EPOCHS`) are thresholds a fresh network
+passes *through* exactly once, never back.
 
 ---
 

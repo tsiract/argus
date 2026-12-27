@@ -51,7 +51,7 @@ pub enum IndexUpdate {
 pub struct EpochIndex {
     epoch: Epoch,
     mode: UpdateMode,
-    shard_count: u16,
+    shard_count: u32,
     pending: Vec<IndexUpdate>,
     inverted: InvertedIndex,
     forward: ForwardIndex,
@@ -61,7 +61,7 @@ pub struct EpochIndex {
 impl EpochIndex {
     /// Start an empty index for `epoch` over `shard_count` shards.
     #[must_use]
-    pub fn new(epoch: Epoch, mode: UpdateMode, shard_count: u16) -> Self {
+    pub fn new(epoch: Epoch, mode: UpdateMode, shard_count: u32) -> Self {
         Self {
             epoch,
             mode,

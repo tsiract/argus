@@ -29,6 +29,13 @@ use argus_core::time::Epoch;
 use argus_core::wire::SnapshotCommit;
 use argus_core::{ArgusError, Result};
 
+/// Fraction of committee stake required to finalize a commit — the quorum.
+///
+/// Frozen at **⅔** (`WHITEPAPER.md §15`): the classic BFT threshold that keeps a
+/// minority (up to ⅓) from finalizing anything and guarantees two quorums
+/// intersect in an honest validator. Pass it to [`Committee::new`].
+pub const QUORUM_FRACTION: f64 = 2.0 / 3.0;
+
 /// A validator's membership record.
 #[derive(Clone, Copy, Debug)]
 pub struct Validator {

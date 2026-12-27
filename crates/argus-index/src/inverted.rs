@@ -127,7 +127,7 @@ impl InvertedIndex {
     /// to the terms it holds, and a client can verify a hit against the one
     /// shard root it belongs to.
     #[must_use]
-    pub fn shard_roots(&self, shard_count: u16) -> BTreeMap<ShardId, Hash> {
+    pub fn shard_roots(&self, shard_count: u32) -> BTreeMap<ShardId, Hash> {
         let mut grouped: BTreeMap<ShardId, Vec<Hash>> = BTreeMap::new();
         for term in self.postings.keys() {
             let shard = ShardId::of_term(*term, shard_count);

@@ -2,6 +2,14 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Wall-clock length of one protocol epoch, in seconds — the commit window.
+///
+/// Frozen at `600 s` (`WHITEPAPER.md §15`): the interval after which state
+/// (index snapshot, storage challenges, settlement) is committed. Wall time is
+/// never the ordering source — [`Epoch`] is — but a fixed window sets emission
+/// and challenge cadence.
+pub const EPOCH_SECS: u64 = 600;
+
 /// A discrete protocol epoch.
 ///
 /// All time-sensitive protocol events — index snapshot commits, PoSt

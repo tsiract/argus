@@ -29,7 +29,7 @@ reputation tuning.
 
 ## Current status
 
-**Overall: 97%** · Modules: 6 done / 7 total.
+**Overall: 99%** · Modules: 6 done / 7 total.
 
 | # | Module (journey step) | What the user does here | Status | % |
 |---|---|---|---|---|
@@ -39,10 +39,10 @@ reputation tuning.
 | 04 | Query | search a node; get proven, ranked JSON | done | 100% |
 | 05 | Consensus & Economics | commit one epoch; settle OBOL; slash faults | done | 100% |
 | 06 | Reputation & Bootstrap | capture-resistant selection; Genesis→Growth→Mature | done | 100% |
-| 07 | Hardening / Mainnet | audited, frozen-parameter launch | in progress | 71% |
+| 07 | Hardening / Mainnet | audited, frozen-parameter launch | in progress | 86% |
 
 Formulas (stable for this project): **Module %** = checked tasks / total tasks in that phase's
-plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`70 / 72`).
+plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`71 / 72`).
 
 - **Skeleton (M0) — complete.** Workspace, crates, CI, Docker, Makefile, docs, white paper.
 - **Local storage (M1) — complete.** Capacity guard, hash-verified CAS (in-memory + on-disk),
@@ -71,24 +71,24 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`70 / 72`).
   slashing nets out an attack.
 - **M6–M7 — in progress.** Phase 07 (**Hardening / Mainnet**) has begun: the API's per-client
   rate limiter, cross-node determinism vectors, a fuzz harness over the untrusted-input
-  boundaries, observability (`GET /metrics` + `argus doctor`), and a one-command local devnet
-  (`make devnet`) have landed and are tested. libp2p transport and the public multi-node testnet
-  still join the tested pieces; then harden, audit, freeze params, launch.
+  boundaries, observability (`GET /metrics` + `argus doctor`), a one-command local devnet
+  (`make devnet`), and the **frozen v1 parameter set** (white-paper §15 reconciled with the
+  shipped constants and pinned by a test) have landed and are tested. libp2p transport and the
+  public multi-node testnet still join the tested pieces; then harden, audit, launch.
 
 ## Current work
 
-- Module: **07 Hardening / Mainnet — in progress.** Phases 01–06 are complete; slices 1–5 of
-  Phase 07 (rate limiting, cross-node determinism, fuzzing, observability, local devnet) have
-  landed.
-- Task: none in flight — last finished was **slice 5, local devnet**: `argus-api` gained a
-  `--network` flag that derives a shared `argus_net::NetworkId` (surfaced on `/health` and
-  `/metrics`), and `make devnet` (`scripts/devnet.sh`, plus a `docker compose --profile devnet`
-  equivalent) spins N nodes on that one genesis, seeds one corpus into each, runs a scripted
-  query across the whole devnet, and asserts every node agrees on the network id and the top hit.
+- Module: **07 Hardening / Mainnet — in progress.** Phases 01–06 are complete; slices 1–6 of
+  Phase 07 (rate limiting, cross-node determinism, fuzzing, observability, local devnet, frozen
+  parameters) have landed.
+- Task: none in flight — last finished was **slice 6, frozen parameters**: the white paper's §15
+  table is the authoritative, complete v1 set and the code matches it (named `EPOCH_SECS`,
+  `QUORUM_FRACTION`, `MAINNET_SHARD_COUNT`/`LOCAL_SHARD_COUNT`; the `S = 2^16` drift fixed by
+  widening the shard count to `u32`), with a `frozen_params` test pinning every value.
 - State: idle
-- Next action: **Phase 07 slice 6 — frozen parameters.** Reconcile every protocol constant in
-  code with the white paper, then freeze and document the v1 set; the external-audit slice is the
-  out-of-band gate that follows.
+- Next action: **Phase 07 slice 7 — external audit.** Schedule an independent review of the proof
+  and consensus layers before mainnet; it is an out-of-band gate, not a code task, so the
+  in-loop work is complete pending that review.
 
 ## Definition of done (project)
 

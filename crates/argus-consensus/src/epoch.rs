@@ -437,7 +437,7 @@ mod tests {
                 stake: 100,
             },
         ];
-        let committee = Committee::new(validators, 2.0 / 3.0);
+        let committee = Committee::new(validators, crate::QUORUM_FRACTION);
 
         let mut economy = loop_for(4);
         economy.record(node(1), &storage(1_000));

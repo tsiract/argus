@@ -37,3 +37,17 @@ pub const REPUTATION_COMMITTEE_SIZE: usize = 15;
 
 /// Smallest viable quorum used while the network is still bootstrapping.
 pub const BOOTSTRAP_MIN_COMMITTEE_SIZE: usize = 3;
+
+/// Term-shard count on the canonical network: the index is partitioned by term
+/// into this many shards (`ShardId = H(term) mod S`).
+///
+/// Frozen at `2^16` — exactly the `u16` id space of [`crate::ids::ShardId`], so
+/// every shard id remains representable. Matches `WHITEPAPER.md §15` (`S = 2^16`)
+/// and `§5.3`; the genesis record carries it so placement is globally agreed.
+pub const MAINNET_SHARD_COUNT: u32 = 1 << 16;
+
+/// Term-shard count on a throwaway local/dev network.
+///
+/// Deliberately tiny so a single box exercises many shards without the memory a
+/// `2^16`-shard space would cost. Not part of the frozen mainnet parameter set.
+pub const LOCAL_SHARD_COUNT: u32 = 16;

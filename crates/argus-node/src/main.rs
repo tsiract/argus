@@ -88,7 +88,7 @@ async fn main() -> Result<()> {
 /// the crates compose and gives operators something observable at boot while the
 /// network loop is still being built.
 fn demo_pipeline(committee_size: usize) -> Result<()> {
-    use argus_consensus::{Committee, Validator};
+    use argus_consensus::{Committee, QUORUM_FRACTION, Validator};
     use argus_core::crypto::Hash;
     use argus_core::ids::NodeId;
     use argus_econ::{Obol, StakeTable};
@@ -126,7 +126,7 @@ fn demo_pipeline(committee_size: usize) -> Result<()> {
             stake: c.stake,
         })
         .collect();
-    let consensus = Committee::new(validators, 2.0 / 3.0);
+    let consensus = Committee::new(validators, QUORUM_FRACTION);
     tracing::info!(
         providers = directory.providers(shards[0]).len(),
         staked = %stakes.total(),

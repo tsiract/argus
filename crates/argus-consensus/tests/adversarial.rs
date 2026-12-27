@@ -24,7 +24,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use argus_consensus::{Committee, EpochLoop, Fault, Validator};
+use argus_consensus::{Committee, EpochLoop, Fault, QUORUM_FRACTION, Validator};
 use argus_core::config::BootstrapPhase;
 use argus_core::crypto::Hash;
 use argus_core::ids::{NodeId, ShardId};
@@ -98,7 +98,7 @@ fn a_sub_third_coalition_never_captures_a_committee() {
     // ⅔ of a 15-member committee is 10 seats: a "capture" is that many (or more)
     // coalition members landing on one committee.
     let k = 15_usize;
-    let quorum = 2.0 / 3.0;
+    let quorum = QUORUM_FRACTION;
 
     let trials = 2_000_u64;
     let mut captures = 0_u32;
@@ -142,7 +142,7 @@ fn a_sub_third_coalition_cannot_carry_a_commit() {
     }
 
     // 8 × 100 = 800 of a 20 800 total: far below the ceil(⅔ · total) quorum.
-    let committee = Committee::new(validators, 2.0 / 3.0);
+    let committee = Committee::new(validators, QUORUM_FRACTION);
     assert!(
         !committee.has_quorum(&byz_ids),
         "the coalition cannot finalize a commit on its own"

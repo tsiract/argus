@@ -519,6 +519,10 @@ of them is a hard-fork decision, not a runtime option.
 | `MATURE_TAIL_DIVISOR` | mature-tail emission divisor | `1 000 000` | `argus-econ` |
 | `TOTAL_SUPPLY_MICRO` | OBOL supply cap | `1e9 OBOL` | `argus-econ` |
 | `MICRO_PER_OBOL` | denomination | `1e6` | `argus-econ` |
+| `GENESIS_ALLOCATION_MICRO` | OBOL minted at genesis | `20% of supply` | `argus-econ` |
+| `V1_RATES` | storage / retrieval / crawl rates | `1 / 10 / 100 µOBOL` | `argus-econ` |
+| `DEFAULT_DRIP_MICRO` | testnet faucet drip | `100 OBOL` | `argus-econ` |
+| `DEFAULT_CLAIM_COOLDOWN_EPOCHS` | faucet cooldown per node | `24` | `argus-econ` |
 | `DEFAULT_DECAY` | per-epoch reputation retention | `0.9` | `argus-reputation` |
 | `PAGE_WEIGHT` | page-vs-site quality blend | `0.65` | `argus-query` |
 

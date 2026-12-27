@@ -18,6 +18,9 @@ use argus_core::{
     BOOTSTRAP_MIN_COMMITTEE_SIZE, LOCAL_SHARD_COUNT, MAINNET_SHARD_COUNT, PROTOCOL_VERSION,
     REPUTATION_COMMITTEE_SIZE,
 };
+use argus_econ::faucet::{DEFAULT_CLAIM_COOLDOWN_EPOCHS, DEFAULT_DRIP_MICRO};
+use argus_econ::genesis::{GENESIS_ALLOCATION_MICRO, GenesisAllocation, GenesisBucket};
+use argus_econ::meter::V1_RATES;
 use argus_econ::token::{
     GENESIS_EPOCH_SUBSIDY_MICRO, HALVING_INTERVAL_EPOCHS, MATURE_TAIL_DIVISOR, MICRO_PER_OBOL,
     TOTAL_SUPPLY_MICRO,
@@ -118,4 +121,34 @@ fn consensus_and_identity_parameters_are_frozen() {
 fn ranking_parameters_are_frozen() {
     assert_eq!(PAGE_WEIGHT, 0.65, "page-vs-site quality blend");
     assert_eq!(DEFAULT_DECAY, 0.9, "per-epoch reputation retention");
+}
+
+/// Economy-bootstrap parameters (P4): the genesis allocation, the testnet
+/// faucet, and the settled rate card.
+#[test]
+fn economy_bootstrap_parameters_are_frozen() {
+    // Genesis allocation: 20% of supply, spread over five buckets that sum to it.
+    assert_eq!(
+        GENESIS_ALLOCATION_MICRO,
+        200_000_000 * MICRO_PER_OBOL,
+        "whitepaper §15: 20% of supply minted at genesis"
+    );
+    let allocation = GenesisAllocation::standard();
+    assert_eq!(allocation.total().0, GENESIS_ALLOCATION_MICRO);
+    let bps: u32 = GenesisBucket::ALL.iter().map(|b| b.share_bps()).sum();
+    assert_eq!(bps, 10_000, "bucket shares sum to 100%");
+    assert_eq!(
+        allocation.amount(GenesisBucket::Faucet).whole(),
+        40_000_000,
+        "the faucet bucket holds 20% of the genesis allocation"
+    );
+
+    // Faucet: one drip = the per-peer join floor; a 24-epoch cooldown.
+    assert_eq!(DEFAULT_DRIP_MICRO, MIN_STAKE_PER_PEER_MICRO);
+    assert_eq!(DEFAULT_CLAIM_COOLDOWN_EPOCHS, 24);
+
+    // The settled storage-vs-retrieval rate card (P4).
+    assert_eq!(V1_RATES.storage_per_byte, 1, "1 µOBOL per byte per epoch");
+    assert_eq!(V1_RATES.retrieval_per_unit, 10, "10 µOBOL per served unit");
+    assert_eq!(V1_RATES.crawl_per_doc, 100, "100 µOBOL per accepted crawl");
 }

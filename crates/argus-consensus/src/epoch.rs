@@ -186,6 +186,17 @@ impl EpochLoop {
         &self.ledger
     }
 
+    /// Mutable access to the ledger — the **funding side** of the loop.
+    ///
+    /// Epoch-0 funding happens before any meter is proven: the genesis
+    /// allocation mints into the ledger and the testnet faucet drips from it, so
+    /// a fresh hoster holds something to stake. Exposed so those funding paths
+    /// (see [`argus_econ::genesis`] and [`argus_econ::faucet`]) compose with the
+    /// loop instead of needing a parallel ledger.
+    pub fn ledger_mut(&mut self) -> &mut Ledger {
+        &mut self.ledger
+    }
+
     /// The stake table.
     #[must_use]
     pub fn stakes(&self) -> &StakeTable {

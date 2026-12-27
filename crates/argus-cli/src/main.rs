@@ -14,8 +14,10 @@ use argus_core::ArgusError;
 use argus_core::REPUTATION_COMMITTEE_SIZE;
 use argus_core::config::{BootstrapPhase, NodeConfig};
 use argus_core::ids::{DocId, TermHash};
+use argus_econ::genesis::GenesisAllocation;
 use argus_econ::{Obol, StakeTable, token::MICRO_PER_OBOL};
 use argus_index::{InvertedIndex, Posting, ShardMap};
+use argus_net::GenesisSpec;
 use argus_reputation::{NodeStats, ScoreWeights, reputation_score};
 use argus_storage::{CapacityGuard, ContentStore};
 use clap::{Parser, Subcommand};
@@ -71,6 +73,8 @@ enum Command {
         /// Whole OBOL to stake.
         obol: i64,
     },
+    /// Print the genesis allocation (who holds what at epoch 0).
+    Genesis,
 }
 
 #[tokio::main]
@@ -87,6 +91,7 @@ async fn main() -> Result<()> {
             faults,
         } => repute(availability, retrieval, latency_ms, faults),
         Command::Stake { obol } => stake(obol),
+        Command::Genesis => genesis(),
     }
 }
 
@@ -341,6 +346,38 @@ fn stake(obol: i64) -> Result<()> {
     );
     println!("total staked: {}", table.total());
     let _ = BootstrapPhase::Mature; // phase affects reward rates downstream
+    Ok(())
+}
+
+/// Print the genesis allocation: the bucket table and the genesis block digest.
+///
+/// The economic half of the network's genesis — who holds OBOL at epoch 0 —
+/// published so an operator can see the starting distribution and pin the
+/// genesis block hash. The network half (id, seeds, root snapshot) is printed by
+/// `argus status`/the genesis record.
+fn genesis() -> Result<()> {
+    let allocation = GenesisAllocation::standard();
+    let network = GenesisSpec::mainnet();
+    let buckets: Vec<serde_json::Value> = allocation
+        .buckets()
+        .iter()
+        .map(|(bucket, amount)| {
+            serde_json::json!({
+                "bucket": bucket.as_str(),
+                "share_bps": bucket.share_bps(),
+                "amount_obol": amount.whole(),
+                "account": bucket.account().to_string(),
+            })
+        })
+        .collect();
+    let json = serde_json::json!({
+        "network": network.name,
+        "network_id": network.network_id.to_string(),
+        "genesis_block": allocation.digest().to_string(),
+        "total_obol": allocation.total().whole(),
+        "buckets": buckets,
+    });
+    println!("{}", serde_json::to_string_pretty(&json)?);
     Ok(())
 }
 

@@ -4,7 +4,7 @@
 > join** are next.
 
 Phases 01–07 are complete (`72 / 72`) and every tracked task is checked
-([00-roadmap.md](00-roadmap.md)). **P1–P3 have since shipped.** What remains is mostly
+([00-roadmap.md](00-roadmap.md)). **P1–P4 have since shipped.** What remains is mostly
 **connecting real machines** and **making hosting worth someone's disk** — plus a smaller set
 of protocol gaps the network surface exposes (P8). This plan takes the honest priority order
 and the hoster-attraction picture and works them into ordered, shippable slices.
@@ -106,13 +106,25 @@ flowchart LR
   model is still open.
 - **Deliverables:** a testnet faucet, a genesis distribution, and a settled fee split.
 - **Tasks:**
-  - [ ] `argus-econ` — **testnet-only** faucet to stake early hosters/validators.
-  - [ ] `argus` genesis — a genesis allocation (who holds what at epoch 0).
-  - [ ] `argus-econ` — settle the **storage vs. retrieval** fee split and tune `Rates`
-    (the open question in [economics.md](../docs/economics.md)).
-  - [ ] `argus-storage`/`argus-econ` — the **consumer prepay → storage subsidy** path
-    ("pay to keep this content alive").
+  - [x] `argus-econ` — **testnet-only** faucet to stake early hosters/validators
+    ([faucet.rs](../crates/argus-econ/src/faucet.rs)): `Faucet::new` refuses `mainnet_id`,
+    drips `DEFAULT_DRIP_MICRO`, and rate-limits each node to one drip per
+    `DEFAULT_CLAIM_COOLDOWN_EPOCHS`.
+  - [x] `argus` genesis — a genesis allocation (who holds what at epoch 0)
+    ([genesis.rs](../crates/argus-econ/src/genesis.rs)): `GenesisAllocation::standard` mints
+    `GENESIS_ALLOCATION_MICRO` across five name-derived buckets, and `argus genesis` prints it
+    as JSON (`network`, `genesis_block` digest, per-bucket `account`/`amount_obol`).
+  - [x] `argus-econ` — settle the **storage vs. retrieval** fee split and tune `Rates`
+    ([meter.rs](../crates/argus-econ/src/meter.rs)): the frozen `V1_RATES` card
+    (`1 / 10 / 100 µOBOL`) — the open question in [economics.md](../docs/economics.md) is
+    now closed (§9).
+  - [x] `argus-storage`/`argus-econ` — the **consumer prepay → storage subsidy** path
+    ("pay to keep this content alive") ([subsidy.rs](../crates/argus-econ/src/subsidy.rs)):
+    `PrepayBook::prepay` escrows a per-epoch budget and `drip` splits it 90/10
+    (`STORAGE_SUBSIDY_BPS` / `PROTOCOL_FEE_BPS`) across a shard's holders.
 - **Done when:** a fresh hoster can faucet stake, register, and receive a first settlement.
+  *(proven end-to-end by [economy_bootstrap.rs](../crates/argus-node/tests/economy_bootstrap.rs);
+  the funding side composes with the loop via `EpochLoop::ledger_mut`.)*
 - **Risks:** faucet abuse → rate-limited, testnet-id-gated; pricing games → bounded by cap.
 
 ### P5 — Light / consumer client

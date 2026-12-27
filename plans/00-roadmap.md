@@ -79,17 +79,19 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
 
 ## Current work
 
-- Module: **post-v1 P3 — resource knobs + multi-instance — done.** The in-repo v1 arc (phases
+- Module: **post-v1 P4 — bootstrap the economy — done.** The in-repo v1 arc (phases
   01–07) is unchanged at `72 / 72`; post-v1 work is tracked separately and does not move that tally.
-- Task: none in flight — last finished was **plan reconciliation**: every in-tree `TODO`, stub, and
-  "not yet wired" marker was swept and consolidated into the plans — the daemon serving loop and the
-  consensus/crawler gaps became **P8** in [08-post-v1-priorities.md](08-post-v1-priorities.md), the
-  [07-backlog.md](07-backlog.md) register was deduplicated (shipped entries struck, open ones
-  promoted by reference), and the stale docs were reconciled to the shipped P1–P3.
+- Task: none in flight — last finished was **P4**: a testnet-gated `Faucet`, a reproducible
+  `GenesisAllocation` (epoch-0 mint across five buckets, `argus genesis`), the frozen `V1_RATES`
+  fee split, and the consumer **prepay → storage subsidy** path (`PrepayBook`). The "done when"
+  arc (faucet stake → register → first settlement) is proven by
+  [economy_bootstrap.rs](../crates/argus-node/tests/economy_bootstrap.rs) and every new constant
+  is pinned in `frozen_params` + white-paper §15.
 - State: idle
-- Next action: **post-v1 P4 — bootstrap the economy** (a testnet faucet, a genesis allocation, and
-  a settled storage/retrieval fee split), per [08-post-v1-priorities.md](08-post-v1-priorities.md).
-  The in-repo v1 arc is done (`72 / 72`); the auditor's sign-off remains out-of-band.
+- Next action: **post-v1 P5 — light / consumer client** (an app-facing HTTP client today, an
+  FFI/WASM verify-only light path next; a design record in [docs/mobile.md](../docs/mobile.md)),
+  per [08-post-v1-priorities.md](08-post-v1-priorities.md). The in-repo v1 arc is done
+  (`72 / 72`); the auditor's sign-off remains out-of-band.
 
 ### Audit gaps — status
 

@@ -80,7 +80,32 @@ Meter events ──MeterBook::settle──▶ Payouts ──Ledger──▶ bala
 ```
 
 Rates live in [`Rates`](../crates/argus-econ/src/meter.rs)
-so they can be tuned by governance within bounds without touching the accounting code.
+so they can be tuned by governance within bounds without touching the accounting code. The
+**settled v1 card** is [`V1_RATES`](../crates/argus-econ/src/meter.rs) — `1 µOBOL/byte/epoch`
+for proven storage, `10 µOBOL/unit` for a served retrieval, and a flat `100 µOBOL` per accepted
+crawl. Storage pays on *reach* (every stored byte, every epoch) while retrieval pays the higher
+*rate* (a served byte, once); a consumer who wants one shard kept alive tops it up through the
+prepay path (§6.1) rather than by retrieval alone.
+
+### 6.1. Bootstrapping the economy (testnet)
+
+Two funding paths make a fresh network liquid without a privileged mint:
+
+- **Genesis allocation** ([genesis.rs](../crates/argus-econ/src/genesis.rs)) — epoch 0 mints
+  `GENESIS_ALLOCATION_MICRO` (20% of supply) across five name-derived buckets
+  (community / treasury / validators / faucet / founders). `GenesisAllocation::digest` gives a
+  reproducible genesis-block hash; `argus genesis` prints the whole table as JSON.
+- **Testnet faucet** ([faucet.rs](../crates/argus-econ/src/faucet.rs)) — `Faucet::new` refuses
+  the mainnet id, so a drip can never fund a real deployment. A node claims
+  `DEFAULT_DRIP_MICRO` at most once per `DEFAULT_CLAIM_COOLDOWN_EPOCHS`, bounded by the
+  faucet bucket's reserve — the anti-abuse gate is the network id plus the cooldown.
+- **Consumer prepay → storage subsidy** ([subsidy.rs](../crates/argus-econ/src/subsidy.rs)) —
+  `PrepayBook::prepay` escrows a per-epoch budget for one shard, and each epoch `drip` splits
+  it `STORAGE_SUBSIDY_BPS` / `PROTOCOL_FEE_BPS` (90 / 10) across the shard's holders. This is
+  the "pay to keep *this* content alive" lever.
+
+The end-to-end arc (faucet stake → register → first settlement) is proven by
+[economy_bootstrap.rs](../crates/argus-node/tests/economy_bootstrap.rs).
 
 ## 7. Emission schedule (front-loaded, then a long tail)
 
@@ -114,6 +139,8 @@ the `token.rs` tests).
 
 Tracked in the backlog ([plans/07-backlog.md](../plans/07-backlog.md)):
 
-- optimal storage vs. retrieval fee split,
+- **storage vs. retrieval fee split — settled.** The v1 card is
+  [`V1_RATES`](../crates/argus-econ/src/meter.rs) (`1 / 10 / 100 µOBOL`), frozen and pinned by
+  the `frozen_params` test; re-tuning it is a governance act, not a runtime option.
 - stake minimum calibration vs. Sybil cost,
 - whether query nodes charge a protocol-fixed or free-market margin.

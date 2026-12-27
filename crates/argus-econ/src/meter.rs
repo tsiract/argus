@@ -41,13 +41,45 @@ pub struct Rates {
     pub crawl_per_doc: i64,
 }
 
+/// The **settled** v1 rate card.
+///
+/// This is where the storage-vs-retrieval fee split is decided (the open
+/// question in `docs/economics.md §9`), and the decision is a *shape*, not a
+/// single number:
+///
+/// - **Storage** pays `1 µOBOL/byte/epoch` — a continuous, per-byte floor. Held
+///   content keeps earning every epoch it is proven present, so long-lived data
+///   is never starved the moment demand pauses.
+/// - **Retrieval** pays `10 µOBOL/unit` — bursty demand earns ~10× a byte's
+///   epoch rent, because serving is what a consumer actually wants and the work
+///   is per-request rather than per-byte-per-epoch.
+/// - **Crawl** pays a flat `100 µOBOL` bounty per accepted document, priced to
+///   make a fresh page worth submitting once, at roughly the cost of the proofs
+///   that certify it.
+///
+/// The split is deliberately storage-favouring on *reach* (every stored byte
+/// earns, every epoch) and retrieval-favouring on *rate* (a served byte earns
+/// more, once) — which is why a consumer who wants a *specific* shard kept alive
+/// tops it up through [`crate::subsidy`] rather than by retrieval alone. These
+/// values are frozen; changing them is a governance act, and they are pinned by
+/// the `frozen_params` test.
+pub const V1_RATES: Rates = Rates {
+    storage_per_byte: 1,
+    retrieval_per_unit: 10,
+    crawl_per_doc: 100,
+};
+
+impl Rates {
+    /// The settled v1 rate card ([`V1_RATES`]).
+    #[must_use]
+    pub const fn v1() -> Self {
+        V1_RATES
+    }
+}
+
 impl Default for Rates {
     fn default() -> Self {
-        Self {
-            storage_per_byte: 1,
-            retrieval_per_unit: 10,
-            crawl_per_doc: 100,
-        }
+        V1_RATES
     }
 }
 
@@ -120,5 +152,19 @@ impl MeterBook {
     #[must_use]
     pub fn all(&self) -> &BTreeMap<NodeId, Payout> {
         &self.payouts
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_rates_are_the_settled_v1_card() {
+        let default = Rates::default();
+        assert_eq!(default.storage_per_byte, V1_RATES.storage_per_byte);
+        assert_eq!(default.retrieval_per_unit, V1_RATES.retrieval_per_unit);
+        assert_eq!(default.crawl_per_doc, V1_RATES.crawl_per_doc);
+        assert_eq!(Rates::v1().storage_per_byte, 1);
     }
 }

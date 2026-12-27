@@ -4,8 +4,9 @@
 //! `<title>`, `<meta name="description">`, `<meta name="robots">` (and
 //! `googlebot`), `<link rel="canonical">`, `<link rel="alternate" hreflang>`,
 //! `<meta name="viewport">`, the declared charset, `<html lang>`, Open Graph
-//! (`og:*`), Twitter cards (`twitter:*`), JSON-LD structured data, and
-//! `<link rel="alternate" type="application/rss+xml">` feed discovery.
+//! (`og:*`), Twitter cards (`twitter:*`), JSON-LD structured data,
+//! `<link rel="alternate" type="application/rss+xml">` feed discovery, and the
+//! outbound `<a href>` links that anchor the content-addressed link graph.
 //!
 //! Why parse at all? Because the index is built from these signals, and the
 //! ranking/display layer needs a stable, deterministic view of them. The parser
@@ -144,6 +145,9 @@ pub struct PageMeta {
     pub feeds: Vec<FeedLink>,
     /// Raw JSON-LD (`<script type="application/ld+json">`) blocks.
     pub json_ld: Vec<String>,
+    /// Outbound `<a href>` targets, in document order (absolute or relative).
+    /// These anchor the content-addressed link graph used by ranking.
+    pub links: Vec<String>,
 }
 
 impl PageMeta {
@@ -176,6 +180,14 @@ impl PageMeta {
                 }
                 "link" => {
                     apply_link(tag, &mut meta);
+                }
+                "a" => {
+                    if let Some(href) = get(&tag.attrs, "href") {
+                        let href = href.trim();
+                        if !href.is_empty() {
+                            meta.links.push(href.to_owned());
+                        }
+                    }
                 }
                 "script" => {
                     let is_ld = get(&tag.attrs, "type")
@@ -666,5 +678,21 @@ mod tests {
         let text = m.indexable_text();
         assert!(text.contains("OG Title"));
         assert!(text.contains("search p2p crypto"));
+    }
+
+    #[test]
+    fn extracts_outbound_links() {
+        let html = "<html><body><a href=\"https://a.example/x\">one</a>\
+                    <a href='/local'>two</a><a>three</a><a href=\"\">four</a>\
+                    <a href=\"/y?x=1&amp;z=2\">five</a></body></html>";
+        let m = PageMeta::parse(html);
+        assert_eq!(
+            m.links,
+            vec![
+                "https://a.example/x".to_owned(),
+                "/local".to_owned(),
+                "/y?x=1&z=2".to_owned(),
+            ]
+        );
     }
 }

@@ -10,12 +10,14 @@
 //! - [`argus_crawler::normalize_terms`] maps text into the shared term space;
 //! - [`argus_index::InvertedIndex`] stores the postings;
 //! - [`argus_query::rank::bm25`] scores relevance, blended with a **site
-//!   optimization** term ([`argus_query::score_optimization`]) tracked per site.
+//!   optimization** term ([`argus_query::score_optimization`]) tracked per site,
+//!   and a **content-anchored trust** term ([`argus_query::TrustGraph`]) built
+//!   from the outbound links between indexed documents.
 //!
 //! Feeds are followed per site through [`argus_crawler::feed::FeedScheduler`],
 //! so a local engine stays current without blind re-crawling.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use argus_core::crypto::Hash;
 use argus_core::ids::{DocId, TermHash};
@@ -24,8 +26,8 @@ use argus_crawler::{FeedKindHint, PageMeta, normalize_terms, visible_text};
 use argus_index::{InvertedIndex, Posting};
 use argus_query::rank::{RankConfig, bm25};
 use argus_query::{
-    Component, OptimizationConfig, SiteBook, SiteProfile, SiteSignals, combined_score,
-    effective_quality, score_optimization,
+    Component, OptimizationConfig, SiteBook, SiteProfile, SiteSignals, TrustConfig, TrustGraph,
+    TrustScores, combined_score, effective_quality, score_optimization,
 };
 
 /// A document held by the local engine.
@@ -44,6 +46,8 @@ pub(crate) struct LocalDoc {
     pub(crate) token_len: u32,
     /// Feed URL this document arrived through, if any.
     pub(crate) from_feed: Option<String>,
+    /// Resolved outbound link URLs (from `<a href>`), for the trust graph.
+    pub(crate) links: Vec<String>,
     /// On-page optimization signals captured at index time.
     pub(crate) signals: SiteSignals,
 }
@@ -86,6 +90,8 @@ pub(crate) struct LocalHit {
     pub(crate) score: f32,
     /// Normalized text-relevance term (`0..1`).
     pub(crate) text_score: f32,
+    /// Content-anchored trust term (`0..1`) from the link graph.
+    pub(crate) trust: f32,
     /// Effective site-optimization term (`0..1`, page blended with site).
     pub(crate) quality: f32,
     /// The site's mean optimization across its indexed pages (`0..1`).
@@ -176,6 +182,7 @@ impl LocalEngine {
             Hash::of(html.as_bytes()),
             now_unix,
             from_feed,
+            resolve_links(url, &meta.links),
             page_signals(&meta, html, url),
         )
     }
@@ -207,6 +214,7 @@ impl LocalEngine {
             Hash::of(item.indexable_text().as_bytes()),
             now_unix,
             from_feed,
+            Vec::new(),
             signals,
         )
     }
@@ -221,6 +229,7 @@ impl LocalEngine {
         content_hash: Hash,
         now_unix: i64,
         from_feed: Option<String>,
+        links: Vec<String>,
         mut signals: SiteSignals,
     ) -> IndexOutcome {
         if let Some(existing) = self.by_url.get(url).and_then(|id| self.docs.get(id)) {
@@ -266,6 +275,7 @@ impl LocalEngine {
                 fetched_at_unix: now_unix,
                 token_len,
                 from_feed,
+                links,
                 signals,
             },
         );
@@ -291,9 +301,9 @@ impl LocalEngine {
     /// Rank documents for `query`.
     ///
     /// BM25 is normalized across the candidate set, then blended with the site's
-    /// optimization term. The link-graph trust term is `0` here: the local
-    /// engine has no cross-document link graph yet, so it contributes nothing
-    /// rather than guessing.
+    /// optimization term and a content-anchored trust term. Trust is recomputed
+    /// from the current link graph on every query — a pure function of the
+    /// committed index — so it reflects exactly the documents now held.
     pub(crate) fn search(&self, query: &str, limit: usize) -> Vec<LocalHit> {
         let terms = normalize_terms(query);
         if terms.is_empty() || self.docs.is_empty() {
@@ -301,6 +311,7 @@ impl LocalEngine {
         }
         let n = self.docs.len() as f32;
         let avg_len = self.avg_len();
+        let trust = self.trust_scores();
 
         let mut text: BTreeMap<DocId, f32> = BTreeMap::new();
         for (term, _) in &terms {
@@ -338,13 +349,15 @@ impl LocalEngine {
                 } else {
                     0.0
                 };
-                let score = combined_score(&self.rank, text_score, 0.0, quality);
+                let trust_score = trust.get(&doc.content_hash);
+                let score = combined_score(&self.rank, text_score, trust_score, quality);
                 Some(LocalHit {
                     url: doc.url.clone(),
                     title: doc.title.clone(),
                     description: doc.description.clone(),
                     score,
                     text_score,
+                    trust: trust_score,
                     quality,
                     site_quality,
                     breakdown: scored.components,
@@ -362,6 +375,28 @@ impl LocalEngine {
         });
         hits.truncate(limit);
         hits
+    }
+
+    /// Recompute content-anchored trust over the current link graph.
+    ///
+    /// Nodes are the content hashes of indexed documents; an edge exists when a
+    /// document's outbound link resolves to another **indexed** document, so the
+    /// edge is anchored to real, held bytes. Links to documents we do not hold
+    /// contribute nothing — there is no content to anchor them to.
+    fn trust_scores(&self) -> TrustScores {
+        let mut graph = TrustGraph::new();
+        for doc in self.docs.values() {
+            let targets: Vec<Hash> = doc
+                .links
+                .iter()
+                .filter_map(|link| self.by_url.get(link).and_then(|id| self.docs.get(id)))
+                .map(|target| target.content_hash)
+                .collect();
+            if !targets.is_empty() {
+                graph.add_document(doc.content_hash, &targets);
+            }
+        }
+        graph.rank(&TrustConfig::default())
     }
 
     fn avg_len(&self) -> f32 {
@@ -455,6 +490,50 @@ pub(crate) fn resolve_url(base: &str, href: &str) -> String {
     }
     let dir = base.rsplit_once('/').map_or(origin.as_str(), |(d, _)| d);
     format!("{dir}/{href}")
+}
+
+/// Resolve a page's outbound `href`s to absolute, de-duplicated http(s) URLs.
+///
+/// Fragments, empty hrefs, non-http schemes (`mailto:`, `javascript:`), and
+/// self-references are dropped: none of them can anchor a content-addressed edge.
+pub(crate) fn resolve_links(base: &str, hrefs: &[String]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut links = Vec::new();
+    for href in hrefs {
+        let trimmed = href.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || has_foreign_scheme(trimmed) {
+            continue;
+        }
+        let resolved = resolve_url(base, trimmed);
+        if !(resolved.starts_with("http://") || resolved.starts_with("https://")) {
+            continue;
+        }
+        if resolved == base {
+            continue;
+        }
+        if seen.insert(resolved.clone()) {
+            links.push(resolved);
+        }
+    }
+    links
+}
+
+/// Whether `href` names an absolute scheme other than http(s) (`mailto:`,
+/// `javascript:`, `tel:`, …). Such a link cannot resolve to a web page.
+fn has_foreign_scheme(href: &str) -> bool {
+    let Some(colon) = href.find(':') else {
+        return false;
+    };
+    let scheme = &href[..colon];
+    let valid = !scheme.is_empty()
+        && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    if !valid {
+        return false;
+    }
+    !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
 }
 
 /// The scheme://host[:port] origin of a URL (empty when unparseable).
@@ -724,6 +803,62 @@ mod tests {
                 .breakdown
                 .iter()
                 .any(|c| c.name == "https" && c.value == 0.0)
+        );
+    }
+
+    #[test]
+    fn trust_rewards_pages_with_inbound_links() {
+        let mut engine = LocalEngine::default();
+        // Two distinct pages match the query. Only one of them is linked to.
+        let solo = "<html><head><title>Wireless</title></head><body>\
+                    <h1>wireless</h1><p>wireless widget wireless solo</p></body></html>";
+        let target = "<html><head><title>Wireless</title></head><body>\
+                      <h1>wireless</h1><p>wireless widget wireless target</p></body></html>";
+        engine.index_page("https://solo.example/page", solo, 0, None);
+        engine.index_page("https://target.example/page", target, 0, None);
+        // Two other pages, which do NOT match the query, both link to the target.
+        let linker_one = "<html><head><title>Links</title></head><body><h1>links</h1>\
+                          <a href=\"https://target.example/page\">go</a> one</body></html>";
+        let linker_two = "<html><head><title>Links</title></head><body><h1>links</h1>\
+                          <a href=\"https://target.example/page\">go</a> two</body></html>";
+        engine.index_page("https://one.example/page", linker_one, 0, None);
+        engine.index_page("https://two.example/page", linker_two, 0, None);
+
+        let hits = engine.search("wireless", 10);
+        assert_eq!(hits.len(), 2);
+        let target = hits
+            .iter()
+            .find(|h| h.url == "https://target.example/page")
+            .unwrap();
+        let solo = hits
+            .iter()
+            .find(|h| h.url == "https://solo.example/page")
+            .unwrap();
+
+        // The linked-to page carries all the graph authority; the unlinked one none.
+        assert_eq!(target.trust, 1.0);
+        assert_eq!(solo.trust, 0.0);
+        assert!(target.score > solo.score);
+        assert_eq!(hits[0].url, "https://target.example/page");
+    }
+
+    #[test]
+    fn resolves_and_filters_outbound_links() {
+        let base = "https://a.example/dir/page";
+        let hrefs = vec![
+            "https://b.example/x".to_owned(),
+            "/local".to_owned(),
+            "#frag".to_owned(),
+            "mailto:hi@a.example".to_owned(),
+            "https://a.example/dir/page".to_owned(),
+            "https://b.example/x".to_owned(),
+        ];
+        assert_eq!(
+            resolve_links(base, &hrefs),
+            vec![
+                "https://b.example/x".to_owned(),
+                "https://a.example/local".to_owned()
+            ]
         );
     }
 }

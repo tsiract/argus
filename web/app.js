@@ -158,9 +158,9 @@ function resultItem(hit) {
   return li;
 }
 
-// "How ranking works" — every result exposes the three blended terms (text
-// relevance, site optimization, and this page's site-wide mean) plus the full
-// per-signal breakdown, so the order is auditable rather than a black box.
+// "How ranking works" — every result exposes the four blended terms (text
+// relevance, trust, site optimization, and this page's site-wide mean) plus the
+// full per-signal breakdown, so the order is auditable rather than a black box.
 function rankDetails(hit) {
   const details = document.createElement('details');
   details.className = 'rank';
@@ -168,6 +168,7 @@ function rankDetails(hit) {
   const summary = document.createElement('summary');
   summary.textContent =
     'ranking \u00B7 quality ' + pct(hit.quality) +
+    ' \u00B7 trust ' + pct(hit.trust) +
     ' \u00B7 site ' + pct(hit.site_quality) +
     ' \u00B7 relevance ' + pct(hit.text_score);
   details.appendChild(summary);

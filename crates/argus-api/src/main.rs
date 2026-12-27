@@ -129,10 +129,12 @@ struct ApiHit {
     title: Option<String>,
     /// Display snippet.
     description: Option<String>,
-    /// Final blended score (text relevance + site optimization).
+    /// Final blended score (text relevance + trust + site optimization).
     score: f32,
     /// Normalized text-relevance term (`0..1`).
     text_score: f32,
+    /// Content-anchored trust term (`0..1`) from the link graph.
+    trust: f32,
     /// Effective site-optimization term (`0..1`, page blended with its site).
     quality: f32,
     /// The site's mean optimization across its indexed pages (`0..1`).
@@ -343,6 +345,7 @@ async fn search(
             description: h.description,
             score: h.score,
             text_score: h.text_score,
+            trust: h.trust,
             quality: h.quality,
             site_quality: h.site_quality,
             breakdown: h.breakdown.into_iter().map(component_view).collect(),

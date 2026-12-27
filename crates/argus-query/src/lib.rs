@@ -21,6 +21,7 @@
 pub mod rank;
 pub mod scatter;
 pub mod site;
+pub mod trust;
 
 pub use rank::{RankConfig, bm25, combined_score};
 pub use scatter::{QueryConfig, QueryOutcome, QueryRunner};
@@ -28,6 +29,7 @@ pub use site::{
     Component, OptimizationConfig, QualityScore, SiteBook, SiteProfile, SiteSignals,
     effective_quality, score as score_optimization,
 };
+pub use trust::{TrustConfig, TrustGraph, TrustScores};
 
 use std::collections::BTreeMap;
 

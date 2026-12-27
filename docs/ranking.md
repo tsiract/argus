@@ -112,6 +112,19 @@ authority for free. Argus changes the cost structure:
 - Trust contributions are damped by hoster **stake weight** and **reputation**, so a cheap
   Sybil farm cannot outweigh an honest, staked cluster.
 
+**The function.** Trust is computed by the [`trust`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-query/src/trust.rs)
+module as a damped authority iteration over the committed graph — a pure function of its edges:
+
+```
+T(x)      = (1 − d) + d · Σ_{s → x} T(s) / outdeg(s)     (damping d = 0.85)
+trust(x)  = (T(x) − min T) / (max T − min T)             (min–max normalized to [0, 1])
+```
+
+Two consequences fall out of the shape: a page nobody links to has **no** authority (`0`, not a
+free baseline), and a mutual-link cycle (`A ↔ B`) propagates no *net* authority — the cheapest
+two-page farm cancels to zero. The local engine applies this base score directly; on the network
+it is further damped by each hoster's stake weight and reputation (§6).
+
 Net effect: buying rank costs *ongoing real storage*, and the network can *prove* the rank
 was computed from committed data.
 

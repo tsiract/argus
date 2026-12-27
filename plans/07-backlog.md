@@ -32,7 +32,9 @@ items graduate into a phase plan when they become necessary.
 
 ## Query & ranking
 
-- **Trust(d) formal spec** — pin the exact content-anchored graph function + damping.
+- ~~**Trust(d) formal spec** — pin the exact content-anchored graph function + damping.~~
+      Pinned: see `docs/ranking.md` §5 and `argus-query/src/trust.rs` (damped, min–max-normalized).
+      Network-level stake/reputation damping still open.
 - **Query privacy** — `query_id` linkability; consider oblivious/blinded queries.
 - **Latency SLOs** — define p50/p99 targets and the committee `k` that meets them.
 - **Client library** — a typed Rust/TS client for agents beyond raw HTTP.

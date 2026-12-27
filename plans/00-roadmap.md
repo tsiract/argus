@@ -31,8 +31,9 @@ reputation tuning.
 
 - **M0 — largely complete.** Workspace, crates, CI, Docker, Makefile, docs, white paper.
 - **M3 (query) — loop wired.** Scatter → verify → re-rank runs end-to-end over `MockNetwork`
-  (tests in `argus-query`, observable in `argus-node`'s boot `demo_query`); the trust term,
-  `argus-cli query`, caching, and latency tuning remain.
+  (tests in `argus-query`, observable in `argus-node`'s boot `demo_query`); the content-anchored
+  `Trust(d)` term is implemented in the local engine. `argus-cli query`, caching, and latency
+  tuning remain.
 - **M1, M2, M4, M5 — scaffolds present.** Every crate has tested primitives; the remaining
   work is the libp2p transport and the service loops that join them.
 - **M6–M7 — not started.**

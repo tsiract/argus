@@ -90,8 +90,16 @@ pub trait PeerNetwork {
 - [`erasure`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/erasure.rs)
   splits a blob into `10 + 4` Reed–Solomon-style shards.
 - [`proofs`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/proofs.rs)
-  implements `verify_retrieval`, `verify_storage_challenge`, and `replica_tag` — the
-  enforcement core of the `Proof-of-*` family.
+  implements `verify_retrieval`, `verify_storage_challenge`, `answer_storage_challenge`, and
+  `replica_tag` — the enforcement core of the `Proof-of-*` family.
+- [`post`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/post.rs)
+  drives the per-epoch **PoSt sweep**: concurrent challenges over `PeerNetwork` with a
+  deadline → verify openings against the shard root → `Meter::StorageProven` or a slashable
+  `PostFault`.
+- [`seal`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/seal.rs)
+  derives per-replica **PoRep** tags at store time (`tag_i = H(commitment ‖ replica ‖ hoster)`)
+  and keeps the `tag → root` map; `detect_shared_tag` catches one physical copy claimed as
+  several.
 
 ## 4. Index: `argus-index`
 

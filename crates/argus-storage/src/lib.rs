@@ -13,6 +13,10 @@
 //! 4. [`post`] — the PoSt **sweep**: each epoch, challenge every hoster's
 //!    committed shard, verify the openings, and settle each reply into a
 //!    [`argus_core::wire::Meter::StorageProven`] or a [`PostFault`] to slash.
+//! 5. [`seal`] — PoRep **sealing**: derive a per-replica `tag` at store time
+//!    (`tag_i = H(commitment ‖ replica_index ‖ hoster)`) and keep the
+//!    `tag → root` map a validator checks a replica against; a tag reused
+//!    across replicas is a [`seal::SharedTagFault`].
 //!
 //! Durability comes from [`erasure`]: every blob is split into data + parity
 //! shards (Reed-Solomon), so losing any `parity` fraction of hosters does not
@@ -23,8 +27,10 @@ pub mod cas;
 pub mod erasure;
 pub mod post;
 pub mod proofs;
+pub mod seal;
 
 pub use capacity::CapacityGuard;
 pub use cas::ContentStore;
 pub use erasure::ErasureConfig;
 pub use post::{PostConfig, PostFault, PostLoop, PostOutcome, ShardCommitment};
+pub use seal::{Seal, SealRegistry, SharedTagFault, detect_shared_tag, seal_replicas, verify_seal};

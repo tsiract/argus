@@ -29,12 +29,12 @@ reputation tuning.
 
 ## Current status
 
-**Overall: 62%** · Modules: 1 done / 7 total.
+**Overall: 63%** · Modules: 1 done / 7 total.
 
 | # | Module (journey step) | What the user does here | Status | % |
 |---|---|---|---|---|
 | 01 | Foundation | build the workspace; `argus status` | done | 77% |
-| 02 | Storage & `Proof-of-*` | host content; prove it persists / replicates / serves | in-progress | 50% |
+| 02 | Storage & `Proof-of-*` | host content; prove it persists / replicates / serves | in-progress | 60% |
 | 03 | Index & Crawl | crawl + index pages into a provable index | in-progress | 45% |
 | 04 | Query | search a node; get proven, ranked JSON | done | 100% |
 | 05 | Consensus & Economics | commit one epoch; settle OBOL; slash faults | in-progress | 58% |
@@ -42,7 +42,7 @@ reputation tuning.
 | 07 | Hardening / Mainnet | audited, frozen-parameter launch | pending | 0% |
 
 Formulas (stable for this project): **Module %** = checked tasks / total tasks in that phase's
-plan. **Overall %** = Σ checked / Σ total across phases 01–06 (`40 / 65`). Phase 07 has no task
+plan. **Overall %** = Σ checked / Σ total across phases 01–06 (`41 / 65`). Phase 07 has no task
 list yet.
 
 - **Skeleton (M0) — complete.** Workspace, crates, CI, Docker, Makefile, docs, white paper.
@@ -57,14 +57,14 @@ list yet.
 
 ## Current work
 
-- Module: 04 Query (complete). Earliest incomplete step is 02 Storage (50%).
-- Task: none in flight — last finished was the **PoSt loop** (epoch sweep: build per-hoster
-  random challenges from the epoch seed → dispatch them concurrently over `PeerNetwork` with a
-  per-request deadline → verify openings against the committed shard root → emit
-  `Meter::StorageProven` or a slashable `PostFault`; `argus-storage/src/post.rs`).
+- Module: 04 Query (complete). Earliest incomplete step is 02 Storage (60%).
+- Task: none in flight — last finished was **PoRep sealing** (per-replica tags
+  `tag_i = H(commitment ‖ replica ‖ hoster)` derived at store time, persisted in a
+  `tag → root` registry, with `detect_shared_tag` catching one copy claimed as several;
+  `argus-storage/src/seal.rs`).
 - State: idle
-- Next action: **PoRep sealing** — derive per-replica tags at store time; persist the
-  tag → root map so `replica_tag` can be checked against a committed replica (`argus-storage`).
+- Next action: **PoR settlement** — consumer confirmation path → `Meter::RetrievalServed`
+  so served bytes become a payout (`argus-storage` + `argus-query`).
 
 ## Definition of done (project)
 

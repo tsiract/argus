@@ -12,6 +12,7 @@
 //! cheating instead of just asking nicely.
 
 use argus_core::crypto::Hash;
+use argus_core::ids::NodeId;
 use argus_core::merkle::{MerkleTree, verify_inclusion};
 use argus_core::wire::{Challenge, ChallengeResponse, LeafOpening};
 use argus_core::{ArgusError, Result};
@@ -98,12 +99,17 @@ pub fn answer_storage_challenge(tree: &MerkleTree, challenge: &Challenge) -> Cha
 
 /// **Proof-of-Replication** (sealing) — a unique replica tag.
 ///
-/// A replica tag binds the blob hash to the storing node's identity and a node
-/// secret, so two nodes cannot claim the same physical copy. The real scheme
-/// (e.g. a Merkle-tree-based seal) is future work; this captures the contract.
+/// `tag_i = H(commitment ‖ replica_index i ‖ hoster_id)`, exactly the formula
+/// in [docs/protocols/proof-of-replication.md]. Because both `replica_index`
+/// and `hoster_id` enter the hash, two *physical* copies under one hoster
+/// derive **different** tags — so a single stored copy cannot answer for two
+/// distinct replicas without a shared tag, which [`crate::seal`] catches as a
+/// provable fault. The tag is a public function of public inputs, so any
+/// validator can re-derive it; [`crate::seal::Seal::derive`] wraps this with
+/// the store-time `tag → root` bookkeeping.
 #[must_use]
-pub fn replica_tag(blob: Hash, node_secret: &[u8], node_id_bytes: &[u8]) -> Hash {
-    Hash::combine(&[blob, Hash::of(node_secret), Hash::of(node_id_bytes)])
+pub fn replica_tag(commitment: Hash, replica: u32, hoster: NodeId) -> Hash {
+    Hash::combine(&[commitment, Hash::of(&replica.to_le_bytes()), hoster.0])
 }
 
 #[cfg(test)]

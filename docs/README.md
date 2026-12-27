@@ -7,6 +7,7 @@ Deep-dive references for the Argus protocol. Start with the
 |---|---|
 | [requirements.md](requirements.md) | Minimum CPU/RAM/disk/network to build and run each role; ports; Docker |
 | [architecture.md](architecture.md) | Crate map, data flow, wire types, how the pieces compose |
+| [diagrams.md](diagrams.md) | Picture-first map: crate graph, transport seam, connection, query proof, earning, epoch, phases |
 | [security.md](security.md) | Security model, threat model, and an honest shipped-vs-designed posture |
 | [consensus.md](consensus.md) | Epoch snapshot, BFT committee, quorum, why no VM |
 | [ranking.md](ranking.md) | Scatter-gather, proof verification, BM25 + content-anchored trust, anti-manipulation |

@@ -13,11 +13,13 @@ use anyhow::{Context, Result};
 use argus_core::ArgusError;
 use argus_core::REPUTATION_COMMITTEE_SIZE;
 use argus_core::config::{BootstrapPhase, NodeConfig};
+use argus_core::crypto::{Hash, MerkleProof};
 use argus_core::ids::{DocId, TermHash};
 use argus_econ::genesis::GenesisAllocation;
 use argus_econ::{Obol, StakeTable, token::MICRO_PER_OBOL};
 use argus_index::{InvertedIndex, Posting, ShardMap};
 use argus_net::GenesisSpec;
+use argus_query::light::{LightHit, LightOutcome, verify_and_rank};
 use argus_reputation::{NodeStats, ScoreWeights, reputation_score};
 use argus_storage::{CapacityGuard, ContentStore};
 use clap::{Parser, Subcommand};
@@ -52,6 +54,11 @@ enum Command {
         /// API base URL.
         #[arg(long, default_value = "http://127.0.0.1:8080")]
         api: String,
+        /// Verify every hit's inclusion proof client-side, then re-rank, before
+        /// printing. Turns `argus` into a light client: unverifiable hits are
+        /// dropped rather than trusted (see `docs/mobile.md`).
+        #[arg(long)]
+        verify: bool,
     },
     /// Preview reputation math for a hypothetical hoster.
     Repute {
@@ -83,7 +90,12 @@ async fn main() -> Result<()> {
     match cli.command {
         Command::Status => status(),
         Command::Doctor => doctor().await,
-        Command::Query { text, limit, api } => query(&text, limit, &api).await,
+        Command::Query {
+            text,
+            limit,
+            api,
+            verify,
+        } => query(&text, limit, &api, verify).await,
         Command::Repute {
             availability,
             retrieval,
@@ -293,7 +305,13 @@ fn yn(ok: bool) -> &'static str {
 }
 
 /// Run a query against a live node's HTTP API and print the JSON result.
-async fn query(text: &str, limit: usize, api: &str) -> Result<()> {
+///
+/// Without `--verify` this re-emits the node's own JSON verbatim. With
+/// `--verify` it becomes a **light client**: every hit's inclusion proof is
+/// checked against the response's `results_root`, unverifiable hits are
+/// dropped, and the survivors are re-ranked on the client (see
+/// [`argus_query::light`]).
+async fn query(text: &str, limit: usize, api: &str, verify: bool) -> Result<()> {
     let url = search_url(api, text, limit);
     let client = reqwest::Client::builder()
         .user_agent(concat!("argus-cli/", env!("CARGO_PKG_VERSION")))
@@ -309,11 +327,84 @@ async fn query(text: &str, limit: usize, api: &str) -> Result<()> {
     if !status.is_success() {
         anyhow::bail!("query failed: {status} — {body}");
     }
-    // Re-emit the node's own JSON so agents get exactly what the API returned.
     let value: serde_json::Value = serde_json::from_str(&body)
         .with_context(|| format!("node returned a non-JSON body: {body}"))?;
-    println!("{}", serde_json::to_string_pretty(&value)?);
+
+    if !verify {
+        // Re-emit the node's own JSON so agents get exactly what the API returned.
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        return Ok(());
+    }
+
+    let outcome = verify_results(&value)?;
+    let results: Vec<serde_json::Value> = outcome
+        .hits
+        .iter()
+        .map(|hit| {
+            serde_json::json!({
+                "url": hit.url,
+                "score": hit.score,
+                "content_hash": hit.content_hash.to_string(),
+            })
+        })
+        .collect();
+    let report = serde_json::json!({
+        "query": text,
+        "verified": outcome.hits.len(),
+        "rejected": outcome.rejected,
+        "results": results,
+    });
+    println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
+}
+
+/// Verify a `/search` body's inclusion proofs and re-rank client-side.
+///
+/// Every hit is checked against the response's `results_root`; hits whose proof
+/// is missing or fails to open are counted as rejected, not trusted.
+fn verify_results(value: &serde_json::Value) -> Result<LightOutcome> {
+    let root_hex = value["results_root"]
+        .as_str()
+        .context("response has no `results_root` (node predates proof-carrying search?)")?;
+    let root = Hash::from_hex(root_hex).context("`results_root` is not valid hex")?;
+    let hits_json = value["hits"]
+        .as_array()
+        .context("response has no `hits` array")?;
+
+    let mut hits = Vec::with_capacity(hits_json.len());
+    let mut proofs = Vec::with_capacity(hits_json.len());
+    for hit in hits_json {
+        let url = hit["url"].as_str().context("hit has no `url`")?.to_owned();
+        let score = hit["score"].as_f64().context("hit has no `score`")? as f32;
+        let content_hash = Hash::from_hex(
+            hit["content_hash"]
+                .as_str()
+                .context("hit has no `content_hash`")?,
+        )
+        .context("`content_hash` is not valid hex")?;
+        hits.push(LightHit {
+            url,
+            score,
+            content_hash,
+        });
+        proofs.push(parse_proof(&hit["proof"])?);
+    }
+    Ok(verify_and_rank(root, &hits, &proofs))
+}
+
+/// Parse an inclusion-proof JSON object into a [`MerkleProof`].
+fn parse_proof(value: &serde_json::Value) -> Result<MerkleProof> {
+    let siblings = value["siblings"]
+        .as_array()
+        .context("proof has no `siblings` array")?
+        .iter()
+        .map(|sibling| {
+            Hash::from_hex(sibling.as_str().context("sibling is not a string")?)
+                .context("sibling is not valid hex")
+        })
+        .collect::<Result<Vec<Hash>>>()?;
+    let path = value["path"].as_u64().context("proof has no `path`")?;
+    Ok(MerkleProof { siblings, path })
 }
 
 /// Build the `/search` request URL for an API base address.
@@ -416,5 +507,43 @@ mod tests {
         assert_eq!(urlencode("spaced out"), "spaced+out");
         assert_eq!(urlencode("50%"), "50%25");
         assert_eq!(urlencode("ok-._~"), "ok-._~");
+    }
+
+    /// `--verify` accepts a genuinely proved result set (built the same way the
+    /// node builds it) and drops nothing.
+    #[test]
+    fn verifies_proof_carrying_search_results() {
+        use argus_core::merkle::MerkleTree;
+        use argus_query::light::result_leaf;
+
+        let url = "https://a.example/rust";
+        let content = Hash([3u8; 32]);
+        let score = 4.25f32;
+        let tree = MerkleTree::new(vec![result_leaf(url, content, score)]);
+        let proof = tree.proof(0).expect("leaf has a proof");
+
+        let body = serde_json::json!({
+            "results_root": tree.root().to_string(),
+            "hits": [{
+                "url": url,
+                "score": score,
+                "content_hash": content.to_string(),
+                "proof": {
+                    "siblings": proof.siblings.iter().map(|h| h.to_string()).collect::<Vec<_>>(),
+                    "path": proof.path,
+                },
+            }],
+        });
+
+        let outcome = verify_results(&body).expect("body parses");
+        assert_eq!(outcome.rejected, 0);
+        assert_eq!(outcome.hits.len(), 1);
+        assert_eq!(outcome.hits[0].url, url);
+    }
+
+    #[test]
+    fn a_body_without_a_commitment_is_rejected() {
+        let body = serde_json::json!({ "hits": [] });
+        assert!(verify_results(&body).is_err());
     }
 }

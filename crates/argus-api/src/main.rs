@@ -39,9 +39,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use argus_core::PROTOCOL_VERSION;
+use argus_core::crypto::{Hash, MerkleProof};
+use argus_core::merkle::MerkleTree;
 use argus_crawler::{FeedItem, FeedSubscription, Frontier, PageMeta, parse_feed};
 use argus_net::GenesisSpec;
 use argus_query::Component;
+use argus_query::light::result_leaf;
 use axum::extract::{ConnectInfo, Query as AxumQuery, Request, State};
 use axum::http::{HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
@@ -162,6 +165,28 @@ struct ApiComponent {
     value: f32,
 }
 
+/// A Merkle inclusion proof for one result, over hex-encoded sibling hashes.
+///
+/// A light client rebuilds the hit's leaf and checks it against the response's
+/// `results_root` with this proof, so a result cannot be altered in transit
+/// without the check failing (see [`argus_query::light`]).
+#[derive(Debug, Serialize)]
+struct ApiProof {
+    /// Sibling hashes, bottom-up, each 64-char lowercase hex.
+    siblings: Vec<String>,
+    /// Left/right path bitmask.
+    path: u64,
+}
+
+impl From<MerkleProof> for ApiProof {
+    fn from(proof: MerkleProof) -> Self {
+        Self {
+            siblings: proof.siblings.iter().map(Hash::to_string).collect(),
+            path: proof.path,
+        }
+    }
+}
+
 /// One ranked result.
 #[derive(Debug, Serialize)]
 struct ApiHit {
@@ -189,6 +214,8 @@ struct ApiHit {
     from_feed: Option<String>,
     /// Fetch time (Unix seconds).
     fetched_at_unix: i64,
+    /// Merkle proof binding this hit to the response's `results_root`.
+    proof: ApiProof,
 }
 
 /// `/search` response envelope.
@@ -202,6 +229,9 @@ struct SearchResponse {
     count: usize,
     /// Server-side time spent ranking, in milliseconds.
     took_ms: u128,
+    /// Merkle root committing the returned hits (hex). A client verifies each
+    /// hit's `proof` against this before trusting the result set.
+    results_root: String,
     /// Ranked results.
     hits: Vec<ApiHit>,
 }
@@ -535,6 +565,10 @@ async fn metrics(State(state): State<AppState>) -> Json<MetricsResponse> {
 }
 
 /// Rank a query against the local index.
+///
+/// The returned list is committed to a Merkle root ([`SearchResponse::results_root`])
+/// with one inclusion proof per hit, so a light client can verify every result
+/// before trusting it (see [`argus_query::light`]).
 async fn search(
     State(state): State<AppState>,
     AxumQuery(params): AxumQuery<SearchParams>,
@@ -546,9 +580,11 @@ async fn search(
         let mut engine = state.engine.lock().expect("engine lock poisoned");
         engine.search(&params.q, limit)
     };
+    let (results_root, proofs) = commit_results(&hits);
     let hits = hits
         .into_iter()
-        .map(|h| ApiHit {
+        .zip(proofs)
+        .map(|(h, proof)| ApiHit {
             url: h.url,
             title: h.title,
             description: h.description,
@@ -561,6 +597,7 @@ async fn search(
             content_hash: h.content_hash,
             from_feed: h.from_feed,
             fetched_at_unix: h.fetched_at_unix,
+            proof,
         })
         .collect::<Vec<_>>();
     Json(SearchResponse {
@@ -568,8 +605,36 @@ async fn search(
         protocol_version: PROTOCOL_VERSION,
         count: hits.len(),
         took_ms: started.elapsed().as_millis(),
+        results_root: results_root.to_string(),
         hits,
     })
+}
+
+/// Commit a ranked result list to a Merkle root, with a proof per hit.
+///
+/// The leaf is [`result_leaf`] — the exact function a light client rebuilds —
+/// so the server's commitment and the client's check agree by construction.
+fn commit_results(hits: &[engine::LocalHit]) -> (Hash, Vec<ApiProof>) {
+    let leaves: Vec<Hash> = hits
+        .iter()
+        .map(|hit| {
+            let content = Hash::from_hex(&hit.content_hash).unwrap_or(Hash([0u8; 32]));
+            result_leaf(&hit.url, content, hit.score)
+        })
+        .collect();
+    let tree = MerkleTree::new(leaves);
+    let proofs = (0..hits.len())
+        .map(|index| {
+            tree.proof(index).map_or(
+                ApiProof {
+                    siblings: Vec::new(),
+                    path: 0,
+                },
+                ApiProof::from,
+            )
+        })
+        .collect();
+    (tree.root(), proofs)
 }
 
 /// Index a page: from supplied HTML, or by fetching the URL.
@@ -993,4 +1058,70 @@ fn init_tracing() {
     use tracing_subscriber::{EnvFilter, fmt};
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     fmt().with_env_filter(filter).with_target(false).init();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use argus_query::light::{LightHit, verify_and_rank};
+
+    fn page(title: &str, body: &str) -> String {
+        format!(
+            "<html><head><title>{title}</title></head><body><h1>{title}</h1><p>{body}</p></body></html>"
+        )
+    }
+
+    /// The `/search` commitment must be verifiable by a light client: the same
+    /// `result_leaf` and a proof that opens against `results_root`.
+    #[test]
+    fn search_results_are_provable_by_a_light_client() {
+        let mut engine = LocalEngine::default();
+        engine.index_page(
+            "https://a.example/rust",
+            &page("Rust", "rust rust ownership memory"),
+            0,
+            None,
+        );
+        engine.index_page(
+            "https://b.example/python",
+            &page("Python", "python python dynamic typing"),
+            0,
+            None,
+        );
+
+        let hits = engine.search("rust", 10);
+        assert_eq!(hits.len(), 1);
+        let (root, proofs) = commit_results(&hits);
+
+        // Rebuild the client's view from the wire form (hex → hash).
+        let light: Vec<LightHit> = hits
+            .iter()
+            .map(|h| LightHit {
+                url: h.url.clone(),
+                score: h.score,
+                content_hash: Hash::from_hex(&h.content_hash).expect("hex hash"),
+            })
+            .collect();
+        let merkle: Vec<MerkleProof> = proofs
+            .iter()
+            .map(|p| MerkleProof {
+                siblings: p
+                    .siblings
+                    .iter()
+                    .map(|s| Hash::from_hex(s).expect("hex sibling"))
+                    .collect(),
+                path: p.path,
+            })
+            .collect();
+
+        let outcome = verify_and_rank(root, &light, &merkle);
+        assert_eq!(outcome.rejected, 0);
+        assert_eq!(outcome.hits.len(), 1);
+        assert_eq!(outcome.hits[0].url, "https://a.example/rust");
+
+        // A tampered score no longer opens against the committed root.
+        let mut forged = light.clone();
+        forged[0].score = 99.0;
+        assert_eq!(verify_and_rank(root, &forged, &merkle).rejected, 1);
+    }
 }

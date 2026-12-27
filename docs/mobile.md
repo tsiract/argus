@@ -5,9 +5,12 @@
 ## Short answer
 
 Both — but the honest ranking is **phone-as-client first, phone-as-hoster second, phone-as-validator never.**
-Today **none** of the mobile paths exist in the tree: there is no Android/iOS/WASM target, no
-light-client mode, and no mobile-specific code anywhere. This document records the *design
-intent* and the *constraints* that shape it, not shipped behavior.
+The **shape-A path now ships**: `argus-api`'s `/search` returns proof-carrying results and
+`argus query --verify` verifies every hit client-side before trusting it (the verify-only core
+is [`argus-query::light`](../crates/argus-query/src/light.rs) — no storage, no hosting). What
+is **not** yet in the tree is a native Android/iOS or WASM target (shapes B/C) and mobile
+hosting. This document records both the shipped client and the *design intent* that shapes the
+rest.
 
 ## Why the engine already fits in a phone
 
@@ -70,7 +73,7 @@ compilation targets and a light-client mode that does not exist yet.
 
 | Capability | State |
 |---|---|
-| Query client on mobile | **Not built** — no FFI/WASM target, no light mode |
+| Query client on mobile | **Shape A ships** — `argus-api`'s `/search` returns proof-carrying hits and `argus query --verify` verifies + re-ranks every hit client-side (core: [`argus-query::light`](../crates/argus-query/src/light.rs)). No native FFI/WASM target (shapes B/C) yet |
 | Opportunistic hoster | **Not built** — needs the PoSt exemption above |
 | Validator on mobile | **Not intended** |
 | P2P transport (any device) | **Shipped** — the real QUIC wire (`Libp2pNetwork`) + discovery are in the daemon; the mobile *client* (shape A/B/C) is [08 · P5](../plans/08-post-v1-priorities.md#p5--light--consumer-client) |

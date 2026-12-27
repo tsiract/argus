@@ -4,7 +4,7 @@
 > join** are next.
 
 Phases 01–07 are complete (`72 / 72`) and every tracked task is checked
-([00-roadmap.md](00-roadmap.md)). **P1–P4 have since shipped.** What remains is mostly
+([00-roadmap.md](00-roadmap.md)). **P1–P5 have since shipped.** What remains is mostly
 **connecting real machines** and **making hosting worth someone's disk** — plus a smaller set
 of protocol gaps the network surface exposes (P8). This plan takes the honest priority order
 and the hoster-attraction picture and works them into ordered, shippable slices.
@@ -132,11 +132,19 @@ flowchart LR
 - **Why now:** users are how the network grows; the local engine is tiny enough to embed.
 - **Deliverables:** a light query path reachable from phones.
 - **Tasks:**
-  - [ ] shape A — app-facing HTTP client (works against `argus-api` today).
+  - [x] shape A — app-facing HTTP client (works against `argus-api` today):
+    `argus-api`'s `/search` now returns **proof-carrying** hits (one `result_leaf` per hit,
+    a `results_root` commitment, and a Merkle `proof` per result), and the verify-only core
+    is [`argus-query::light`](../crates/argus-query/src/light.rs) (`result_leaf`,
+    `results_root`, `verify_and_rank`).
   - [ ] shape B/C — an FFI (Android/iOS) or WASM light client (no storage, verify-only).
-  - [ ] design record — [docs/mobile.md](../docs/mobile.md); opportunistic-host mode is a
+  - [x] design record — [docs/mobile.md](../docs/mobile.md); opportunistic-host mode is a
     **protocol change** (PoSt exemption), tracked separately.
 - **Done when:** a phone searches the network and every hit is proof-verified client-side.
+  *(the shape-A path proves this today: `argus query --verify` verifies each hit's inclusion
+  proof and re-ranks locally — [`argus-cli`](../crates/argus-cli/src/main.rs); the server
+  side is covered by `argus-api`'s `search_results_are_provable_by_a_light_client`, which also
+  shows a tampered score being rejected.)*
 - **Risks:** background limits / carrier NAT → clients first, hosters second (see mobile.md).
 
 ### P6 — Hoster observability

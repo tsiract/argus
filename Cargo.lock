@@ -109,6 +109,7 @@ dependencies = [
  "argus-econ",
  "argus-index",
  "argus-net",
+ "argus-query",
  "argus-reputation",
  "argus-storage",
  "clap",

@@ -16,13 +16,19 @@
 //! Steps 4–6 are the anti-manipulation core: a hoster can withhold documents,
 //! but it cannot *add* or *fake* them without failing proof verification.
 //!
+//! [`light`] packages steps 5–6 for a **verify-only** consumer (a phone, or any
+//! app that talks to a portal): given a committed result set, check every hit
+//! and re-rank on the client, with no storage and no hosting.
+//!
 //! [`QueryResponse`]: argus_core::wire::QueryResponse
 
+pub mod light;
 pub mod rank;
 pub mod scatter;
 pub mod site;
 pub mod trust;
 
+pub use light::{LightHit, LightOutcome, result_leaf, results_root, verify_and_rank};
 pub use rank::{RankConfig, bm25, combined_score};
 pub use scatter::{QueryConfig, QueryOutcome, QueryRunner};
 pub use site::{

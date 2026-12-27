@@ -23,6 +23,7 @@ argus-econ.workspace = true
 argus-reputation.workspace = true
 argus-storage.workspace = true
 argus-index.workspace = true
+argus-query.workspace = true
 argus-net.workspace = true
 clap.workspace = true
 anyhow.workspace = true

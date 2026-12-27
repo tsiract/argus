@@ -27,6 +27,7 @@
 //! Everything under `--web-dir` (default `web/`) is served as the UI, so
 //! opening the bind address in a browser gives you a Google-style search page.
 
+mod crawl_gate;
 mod engine;
 mod metrics;
 mod ratelimit;
@@ -47,12 +48,17 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use clap::Parser;
+use crawl_gate::CrawlGate;
 use engine::{LocalEngine, origin_of, parse_feed_kind};
 use metrics::Metrics;
 use ratelimit::{Decision, RateLimiter};
 use serde::{Deserialize, Serialize};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
+
+/// The `User-Agent` sent on every outbound fetch, and the token matched against
+/// a site's `robots.txt` `User-agent:` groups.
+const USER_AGENT: &str = concat!("argus-api/", env!("CARGO_PKG_VERSION"));
 
 /// CLI for the self-hosted search engine.
 #[derive(Debug, Parser)]
@@ -89,6 +95,8 @@ struct AppState {
     http: reqwest::Client,
     limiter: Arc<Mutex<RateLimiter>>,
     metrics: Arc<Metrics>,
+    /// Per-host `robots.txt` gate: obeys `Disallow` and `Crawl-delay`.
+    robots: Arc<CrawlGate>,
     /// The genesis this node joined; its `network_id` is the shared identity a
     /// devnet asserts.
     genesis: Arc<GenesisSpec>,
@@ -341,7 +349,7 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
 
     let http = reqwest::Client::builder()
-        .user_agent(concat!("argus-api/", env!("CARGO_PKG_VERSION")))
+        .user_agent(USER_AGENT)
         .timeout(Duration::from_secs(20))
         .build()?;
 
@@ -365,6 +373,7 @@ async fn main() -> Result<()> {
         http,
         limiter: Arc::new(Mutex::new(limiter)),
         metrics: Arc::new(Metrics::new()),
+        robots: Arc::new(CrawlGate::new()),
         genesis: Arc::new(genesis_for(&cli.network)),
     };
     tracing::info!(
@@ -543,8 +552,9 @@ async fn index_doc(
     }
     let (html, fetched) = match req.html {
         Some(html) => (html, false),
-        None => match fetch(&state.http, &req.url).await {
-            Ok(html) => (html, true),
+        None => match polite_fetch(&state, &req.url).await {
+            Ok(FetchOutcome::Fetched(html)) => (html, true),
+            Ok(FetchOutcome::Blocked) => return Ok(Json(blocked_result(&req.url))),
             Err(err) => {
                 state.metrics.on_fault();
                 return Err(err);
@@ -576,8 +586,9 @@ async fn crawl(
     if req.url.trim().is_empty() {
         return Err(ApiError::bad_request("`url` is required"));
     }
-    let html = match fetch(&state.http, &req.url).await {
-        Ok(html) => html,
+    let html = match polite_fetch(&state, &req.url).await {
+        Ok(FetchOutcome::Fetched(html)) => html,
+        Ok(FetchOutcome::Blocked) => return Ok(Json(blocked_result(&req.url))),
         Err(err) => {
             state.metrics.on_fault();
             return Err(err);
@@ -721,7 +732,7 @@ async fn poll_feeds(State(state): State<AppState>) -> Result<Json<PollReport>, A
 
             if policy.fetch_item_pages {
                 if let Some(link) = item.link.clone() {
-                    if let Ok(html) = fetch(&state.http, &link).await {
+                    if let Ok(FetchOutcome::Fetched(html)) = polite_fetch(&state, &link).await {
                         let mut engine = state.engine.lock().expect("engine lock poisoned");
                         engine.index_page(&link, &html, now, Some(sub.feed_url.clone()));
                     }
@@ -748,16 +759,80 @@ async fn poll_feeds(State(state): State<AppState>) -> Result<Json<PollReport>, A
     }))
 }
 
-/// Fetch a URL as text, mapping transport / status failures to [`ApiError`].
-async fn fetch(http: &reqwest::Client, url: &str) -> Result<String, ApiError> {
-    let response = http.get(url).send().await.map_err(ApiError::upstream)?;
-    if !response.status().is_success() {
-        return Err(ApiError {
-            status: StatusCode::BAD_GATEWAY,
-            message: format!("upstream returned {} for {url}", response.status()),
-        });
+/// The outcome of a politeness-checked fetch.
+enum FetchOutcome {
+    /// The body was retrieved.
+    Fetched(String),
+    /// The host's `robots.txt` forbids fetching this URL.
+    Blocked,
+}
+
+/// Fetch a URL the polite way: refuse it if `robots.txt` disallows it, wait out
+/// any `Crawl-delay` the host asked for, then fetch it.
+async fn polite_fetch(state: &AppState, url: &str) -> Result<FetchOutcome, ApiError> {
+    if !state.robots.permit(&state.http, url, USER_AGENT).await {
+        return Ok(FetchOutcome::Blocked);
     }
-    response.text().await.map_err(ApiError::upstream)
+    state.robots.respect_delay(url, USER_AGENT).await;
+    let html = fetch(&state.http, url).await?;
+    Ok(FetchOutcome::Fetched(html))
+}
+
+/// The `/index` and `/crawl` result for a URL a site's `robots.txt` forbade.
+fn blocked_result(url: &str) -> IndexResult {
+    IndexResult {
+        url: url.to_owned(),
+        outcome: "skipped_robots",
+        fetched: false,
+        feed_subscribed: None,
+    }
+}
+
+/// Fetch a URL as text, retrying `429`/`503` a bounded number of times and
+/// honoring `Retry-After`, then mapping failures to [`ApiError`].
+async fn fetch(http: &reqwest::Client, url: &str) -> Result<String, ApiError> {
+    /// How many extra attempts a retryable status earns.
+    const MAX_RETRIES: u32 = 2;
+    /// Ceiling on any single backoff wait.
+    const MAX_WAIT: Duration = Duration::from_secs(10);
+
+    let mut attempt = 0u32;
+    loop {
+        let response = http.get(url).send().await.map_err(ApiError::upstream)?;
+        let status = response.status();
+        if status.is_success() {
+            return response.text().await.map_err(ApiError::upstream);
+        }
+        let retryable = matches!(
+            status,
+            reqwest::StatusCode::TOO_MANY_REQUESTS | reqwest::StatusCode::SERVICE_UNAVAILABLE
+        );
+        if !retryable || attempt >= MAX_RETRIES {
+            return Err(ApiError {
+                status: StatusCode::BAD_GATEWAY,
+                message: format!("upstream returned {status} for {url}"),
+            });
+        }
+        // Honor the server's `Retry-After`, else back off exponentially.
+        let wait =
+            retry_after(&response).unwrap_or_else(|| Duration::from_millis(500 * (1 << attempt)));
+        tokio::time::sleep(wait.min(MAX_WAIT)).await;
+        attempt += 1;
+    }
+}
+
+/// The integer-seconds `Retry-After` a response asks for, if any (the HTTP-date
+/// form is ignored, falling back to the backoff).
+fn retry_after(response: &reqwest::Response) -> Option<Duration> {
+    response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .map(Duration::from_secs)
 }
 
 /// Project a ranking component into its API view.

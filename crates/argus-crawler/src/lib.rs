@@ -17,6 +17,8 @@
 //! - [`feed`] — discover and follow per-site RSS/Atom/JSON feeds, so a hoster
 //!   ingests *new* items instead of blindly re-crawling.
 //! - [`text`] — strip markup down to the visible text that actually gets indexed.
+//! - [`robots`] — parse a site's `robots.txt` so a crawl obeys its `Disallow`
+//!   rules and `Crawl-delay` instead of hammering pages it was told to leave.
 //!
 //! Anti-spam hook: crawl output is only *paid* after a challenge window (see
 //! `docs/protocols/proof-of-crawl.md`), so spam farms cannot profit by flooding.
@@ -29,6 +31,7 @@ pub mod feed;
 pub mod meta;
 pub mod normalize;
 pub mod poc;
+pub mod robots;
 pub mod text;
 
 use std::collections::{HashSet, VecDeque};
@@ -44,6 +47,7 @@ pub use poc::{
     Admission, CANONICALIZATION_VERSION, Indexer, canonical_hash, canonicalize, sign_doc,
     signing_payload,
 };
+pub use robots::RobotsTxt;
 pub use text::visible_text;
 
 /// Politeness and scope limits for a crawler.

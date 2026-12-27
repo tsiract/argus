@@ -1,0 +1,59 @@
+# Phase 04 — Query
+
+**Goal:** a query node normalizes a question, fans out to a committee of hosters, verifies
+every hit's inclusion proof, re-ranks **client-side**, and returns a structured response
+over HTTP — the surface AI agents consume.
+
+**Status:** the network loop is wired end-to-end over `MockNetwork` —
+scatter → verify proofs → corroborate → re-rank — and observable at boot (see
+`argus-node` `demo_query`). The trust term, `argus-cli query`, caching, and
+latency work remain.
+
+## Deliverables
+
+- Query lifecycle wired end-to-end over `MockNetwork`, then libp2p.
+- `ResponseAggregator` with `min_agreement` + proof verification.
+- Ranking: BM25 + content-anchored trust, computed client-side.
+- `argus-api` `/search` returning real, proven hits.
+- `argus-cli query` hitting the API for real.
+
+## Tasks
+
+- [x] `rank.rs` — `RankConfig`, `bm25`, `combined_score`.
+- [x] `query/lib.rs` — `ScoredDoc`, `ResponseAggregator` (`aggregate`, `verify_response`,
+      `min_agreement`), `scatter_set`.
+- [x] `argus-api` `/health` + `/search` envelope (structured, provenance-rich).
+- [x] **Scatter loop** (`argus-query/src/scatter.rs`): terms → shards →
+      `PeerDirectory` → `select_committee` → `PeerNetwork::request` per shard,
+      with timeouts and partial-result handling.
+- [x] **Gather + verify:** deserialize `QueryResponse`, verify each `Hit`'s
+      inclusion proof against `postings_root`; drop failures and record provable
+      faults. Cross-hoster corroboration (`min_agreement`) absorbs relevance lies.
+- [x] **Re-rank:** apply `combined_score`; expose per-hit `reported_by` (every
+      surviving hit is proof-verified, so its proof status is implicit). Trust and
+      site-quality are not yet carried on the wire, so the network path orders on
+      text relevance alone.
+- [ ] **Trust term:** implement `Trust(d)` from the content-anchored link graph.
+- [ ] **`argus-cli query`:** real HTTP call (add a minimal client) + JSON output.
+- [ ] **Caching:** per-(query, epoch) response cache keyed by `index_root`.
+- [ ] **Latency budget:** parallel scatter, early cutoff, `k` tuning.
+
+## Definition of done
+
+Against a 3-node `MockNetwork`, `GET /search?q=...` returns honest hits ranked
+deterministically; a node that injects a fake hit is dropped and flagged; a node that
+lies about relevance cannot change the order.
+
+Demonstrated by `argus-query` tests (`scatter::tests::{honest_hits_verify_and_rank,
+forged_hit_is_dropped_and_flagged, score_liar_cannot_change_order}`) and by
+`argus-node`'s boot `demo_query` (verified hits logged, forged hit dropped with an
+`invalid proof` fault).
+
+## Risks
+
+| Risk | Mitigation |
+|---|---|
+| Latency from wide scatter | parallel fan-out, committee cap, early cutoff |
+| Partial failures | min-agreement + partial-result envelope, never block on one hoster |
+| Trust term coupling | keep `Trust(d)` a pure function of committed graph data |
+| API shape churn | version the API; agents pin `protocol_version` |

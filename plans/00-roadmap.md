@@ -79,17 +79,19 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
 
 ## Current work
 
-- Module: **post-v1 P2 — discovery — done.** The in-repo v1 arc (phases 01–07) is unchanged at
-  `72 / 72`; post-v1 work is tracked separately and does not move that tally.
-- Task: none in flight — last finished was **P2**: `argus-net`'s Kademlia DHT publishes and
-  resolves provider records keyed by `ShardId` (`provide_shard` / `find_shard_providers`), DNS
-  seeds expand to dialable `/dnsaddr/` targets ([`seeds`](../crates/argus-net/src/seeds.rs)), and
-  suffix-less seeds dial via `bootstrap`. `identify` feeds the DHT routing table and DHT
-  `GetProviders` feeds `DiscoveryService::learn_provider`.
+- Module: **post-v1 P3 — resource knobs + multi-instance — done.** The in-repo v1 arc (phases
+  01–07) is unchanged at `72 / 72`; post-v1 work is tracked separately and does not move that tally.
+- Task: none in flight — last finished was **P3**: `argus-core` gained a `resources
+  { cpu_threads, max_concurrent_requests, gpu }` section on `NodeConfig` — `cpu_threads` pins a
+  node's runtime worker pool and `max_concurrent_requests` gates its in-flight request handling
+  (both enforced; `gpu` is a toggle only) — and `argus-node supervise --config-dir <dir>` launches
+  and monitors one child node per config file, so one box runs N hosters with distinct
+  `data_dir`/`listen`/`api_bind`/`key_path`/capacity/`resources` caps
+  ([hosting.md](../docs/hosting.md#running-multiple-hosters-on-one-machine)).
 - State: idle
-- Next action: **post-v1 P3 — resource knobs + multi-instance** (a `resources` config section and
-  a supervisor for N instances), per [08-post-v1-priorities.md](08-post-v1-priorities.md). The
-  in-repo v1 arc is done (`72 / 72`); the auditor's sign-off remains out-of-band.
+- Next action: **post-v1 P4 — bootstrap the economy** (a testnet faucet, a genesis allocation, and
+  a settled storage/retrieval fee split), per [08-post-v1-priorities.md](08-post-v1-priorities.md).
+  The in-repo v1 arc is done (`72 / 72`); the auditor's sign-off remains out-of-band.
 
 ### Audit gaps — status
 

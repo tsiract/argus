@@ -83,13 +83,14 @@ flowchart LR
   one operator should be able to run many hosters on one box.
 - **Deliverables:** a `resources` config section and a supervisor for N instances.
 - **Tasks:**
-  - [ ] `argus-core` — add `resources { cpu_threads, max_concurrent_requests, gpu }` to
+  - [x] `argus-core` — add `resources { cpu_threads, max_concurrent_requests, gpu }` to
     `NodeConfig` and wire it into the runtime / fetch loop (GPU is a **toggle only** — there
-    is no GPU compute in the tree yet).
-  - [ ] `argus-node` — support running **N instances** from a config directory, or ship a
-    thin supervisor bin that launches and monitors per-instance configs.
-  - [ ] docs — a worked multi-instance example (distinct `data_dir` / `listen` / `api_bind` /
-    `key_path` / capacity per instance).
+    is no GPU compute in the tree yet). `cpu_threads` pins the runtime worker pool;
+    `max_concurrent_requests` gates in-flight request handling.
+  - [x] `argus-node` — `supervise --config-dir <dir>` launches and monitors one child node per
+    config file (optional restart, health reports, clean teardown).
+  - [x] docs — a worked multi-instance example (distinct `data_dir` / `listen` / `api_bind` /
+    `key_path` / capacity per instance) in [hosting.md](../docs/hosting.md).
 - **Done when:** one machine runs two hosters with different CPU caps and capacities, both
   visible and healthy under the supervisor.
 - **Risks:** over-provisioning/DoS → per-instance caps enforced, not advisory.

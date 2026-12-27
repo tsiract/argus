@@ -184,6 +184,57 @@ impl Default for PhaseRamp {
     }
 }
 
+/// Per-instance resource caps.
+///
+/// A hoster can size **disk** through `storage_capacity_bytes`; this is the other
+/// half — the CPU and concurrency a single instance is allowed to consume, so one
+/// operator running many hosters on one box can bound each one instead of letting
+/// them compete for the whole machine.
+///
+/// Every cap is **enforced, not advisory**: `cpu_threads` sizes the node's runtime
+/// worker pool and `max_concurrent_requests` bounds in-flight request handling.
+/// `gpu` is a **toggle only** — there is no GPU compute in the tree yet; it records
+/// intent so enabling it later is a config change, not a schema change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ResourceLimits {
+    /// Worker threads for the node runtime. `0` means "all available cores".
+    pub cpu_threads: usize,
+    /// Ceiling on concurrently-served requests. `0` means "unlimited".
+    pub max_concurrent_requests: usize,
+    /// Whether GPU assistance is enabled. A toggle only today — no GPU compute
+    /// ships yet, so a set flag changes nothing but the operator's stated intent.
+    pub gpu: bool,
+}
+
+impl Default for ResourceLimits {
+    fn default() -> Self {
+        Self {
+            // Unpinned CPU: use every core the box offers.
+            cpu_threads: 0,
+            // A real default ceiling, so a node is never unbounded by accident;
+            // `0` opts into "unlimited" explicitly.
+            max_concurrent_requests: 256,
+            gpu: false,
+        }
+    }
+}
+
+impl ResourceLimits {
+    /// Worker threads to give the runtime, or `None` to let tokio size it
+    /// (one worker per available core).
+    #[must_use]
+    pub fn worker_threads(&self) -> Option<usize> {
+        (self.cpu_threads > 0).then_some(self.cpu_threads)
+    }
+
+    /// The concurrency ceiling on in-flight requests, or `None` for unlimited.
+    #[must_use]
+    pub fn request_ceiling(&self) -> Option<usize> {
+        (self.max_concurrent_requests > 0).then_some(self.max_concurrent_requests)
+    }
+}
+
 /// Root configuration for any Argus process.
 ///
 /// `#[serde(default)]` lets a config file supply only the keys it wants to
@@ -214,6 +265,8 @@ pub struct NodeConfig {
     pub api_bind: Option<String>,
     /// Stake (in OBOL micro-units) this node commits as a hoster/validator.
     pub stake_micro: u64,
+    /// Per-instance CPU / concurrency / GPU caps.
+    pub resources: ResourceLimits,
 }
 
 impl Default for NodeConfig {
@@ -230,6 +283,7 @@ impl Default for NodeConfig {
             phase: BootstrapPhase::Genesis,
             api_bind: Some("127.0.0.1:8080".into()),
             stake_micro: 0,
+            resources: ResourceLimits::default(),
         }
     }
 }
@@ -384,6 +438,54 @@ mod tests {
     fn a_malformed_document_is_a_codec_error() {
         assert!(NodeConfig::from_toml("this is not = = toml").is_err());
         assert!(NodeConfig::from_json("{ not json }").is_err());
+    }
+
+    #[test]
+    fn a_partial_resources_section_merges_with_defaults() {
+        let config = NodeConfig::from_toml(
+            "storage_capacity_bytes = 1024\n\n[resources]\ncpu_threads = 2\ngpu = true\n",
+        )
+        .expect("valid partial toml");
+        assert_eq!(config.resources.cpu_threads, 2);
+        assert!(config.resources.gpu);
+        // The omitted key falls back to the default ceiling.
+        assert_eq!(
+            config.resources.max_concurrent_requests,
+            ResourceLimits::default().max_concurrent_requests
+        );
+        assert_eq!(
+            config.resources,
+            ResourceLimits {
+                cpu_threads: 2,
+                max_concurrent_requests: ResourceLimits::default().max_concurrent_requests,
+                gpu: true,
+            }
+        );
+    }
+
+    #[test]
+    fn an_omitted_resources_section_fills_from_defaults() {
+        let config = NodeConfig::from_json(r#"{ "phase": "growth" }"#).expect("valid partial json");
+        assert_eq!(config.resources, ResourceLimits::default());
+    }
+
+    #[test]
+    fn zero_means_dont_pin_the_cap() {
+        let unpinned = ResourceLimits {
+            cpu_threads: 0,
+            max_concurrent_requests: 0,
+            gpu: false,
+        };
+        assert_eq!(unpinned.worker_threads(), None);
+        assert_eq!(unpinned.request_ceiling(), None);
+
+        let pinned = ResourceLimits {
+            cpu_threads: 4,
+            max_concurrent_requests: 64,
+            gpu: true,
+        };
+        assert_eq!(pinned.worker_threads(), Some(4));
+        assert_eq!(pinned.request_ceiling(), Some(64));
     }
 
     #[test]

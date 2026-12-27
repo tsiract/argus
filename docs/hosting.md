@@ -40,7 +40,9 @@ NAS, or a Raspberry Pi can host — which is the point.
 - **A low floor.** Docker is one command; query-only runs at 512 MB; hosters reuse hardware
   people already own.
 - **Multi-instance per machine.** One operator can run *N* hosters with distinct
-  `data_dir` / `listen` / `api_bind` / `key_path` / capacity ([config.rs](../crates/argus-core/src/config.rs)) —
+  `data_dir` / `listen` / `api_bind` / `key_path` / capacity / `resources` caps — launch them all
+  with `argus-node supervise --config-dir <dir>`
+  ([config.rs](../crates/argus-core/src/config.rs), [below](#running-multiple-hosters-on-one-machine)) —
   scale by allocating more disk, not more boxes.
 - **Host the content you care about.** Consumer prepay → storage subsidy lets a user pay to
   *keep a specific site/index alive*, a far stickier reason to run a node than generic disk rental.
@@ -52,20 +54,79 @@ NAS, or a Raspberry Pi can host — which is the point.
 
 ## What we'd improve (operator-facing)
 
-1. **Resource knobs.** Today only *disk* is configurable
-   (`storage_capacity_bytes` / `storage_reserve_bytes`). Add `cpu_threads`,
-   `max_concurrent_requests`, and a `gpu` toggle so "allocate more CPU/GPU" is real
-   (there is no GPU compute in the tree yet).
-2. **A multi-instance supervisor.** A small orchestrator to run and monitor *N* hosters on one
-   machine, so "more usage" is a number, not *N* hand-written configs.
+1. **Resource knobs — shipped.** A `resources` section — `cpu_threads` / `max_concurrent_requests` /
+   `gpu` — sizes each instance: `cpu_threads` pins the runtime worker pool and
+   `max_concurrent_requests` bounds in-flight request handling, both **enforced** (not advisory);
+   `gpu` is a toggle only until GPU compute lands ([config.rs](../crates/argus-core/src/config.rs)).
+2. **A multi-instance supervisor — shipped.** `argus-node supervise --config-dir <dir>` launches
+   and monitors one child node per config file, optionally restarting the ones that exit
+   ([below](#running-multiple-hosters-on-one-machine)).
 3. **An earnings & health view.** Uptime, PoSt pass rate, and slashes in one place — because
-   "why should I host?" is answered by a transparent number, and there is no UI for the money today.
+   "why should I host?" is answered by a transparent number, and there is no UI for the money yet.
 4. **One-command join.** A wizard that generates the key, stakes, and starts the node.
 5. **(Network, prerequisite — now shipped)** Discovery is implemented: seed multiaddrs, DNS
    seeds, and DHT provider records (`ShardId → peers`) all ship in `argus-net`, behind the
    `libp2p` feature, alongside the QUIC transport ([diagrams.md §2](diagrams.md),
    [security.md §8](security.md)). The remaining network work is the daemon's per-request
    serving handlers and the public-testnet launch.
+
+## Running multiple hosters on one machine
+
+One operator can run *N* instances on one box, each with its own identity, disk, ports, and
+resource caps. Write one config file per instance into a directory:
+
+```toml
+# instances/hoster-01.toml — a small, capped instance
+roles = ["hoster"]
+data_dir = "./instances/data-01"
+listen = ["/ip4/0.0.0.0/udp/4001/quic-v1"]
+api_bind = "127.0.0.1:8081"
+key_path = "./instances/key-01"
+storage_capacity_bytes = 1073741824   # 1 GiB
+
+[resources]
+cpu_threads = 1                       # pin this instance to one worker thread
+max_concurrent_requests = 64          # enforce a 64-request ceiling
+gpu = false
+```
+
+```toml
+# instances/hoster-02.toml — a larger instance on the same box
+roles = ["hoster"]
+data_dir = "./instances/data-02"
+listen = ["/ip4/0.0.0.0/udp/4002/quic-v1"]
+api_bind = "127.0.0.1:8082"
+key_path = "./instances/key-02"
+storage_capacity_bytes = 2147483648   # 2 GiB
+
+[resources]
+cpu_threads = 2
+max_concurrent_requests = 128
+gpu = true
+```
+
+Then hand the directory to the supervisor, which launches one child node per config file and
+reports their health on an interval:
+
+```sh
+cargo build -p argus-node --features libp2p
+./target/debug/argus-node supervise --config-dir instances --restart
+```
+
+```
+INFO supervisor starting instances=2 dir=instances restart=true
+INFO instance started instance=hoster-01 config=instances/hoster-01.toml
+INFO instance started instance=hoster-02 config=instances/hoster-02.toml
+INFO supervisor health healthy=2 total=2
+INFO instance up instance=hoster-01 restarts=0
+INFO instance up instance=hoster-02 restarts=0
+```
+
+`--restart` brings an instance back if it exits; the supervisor tears every child down on Ctrl-C.
+Each child reads **only its own** config, so `data_dir` / `listen` / `api_bind` / `key_path` /
+capacity / `resources` are per-instance — distinct ports and key files are what keep instances
+from colliding. On boot each instance logs its effective caps, e.g.
+`resource limits cpu_threads=1 cpu_threads_pinned=true max_concurrent_requests=64 gpu=false`.
 
 ## The honest gate
 

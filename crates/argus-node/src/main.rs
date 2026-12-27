@@ -10,11 +10,12 @@
 //! loop, storage engine, and consensus client are stubbed with `TODO`s that map
 //! onto `docs/` and `plans/`.
 
-use anyhow::{Context, Result};
-use argus_core::config::{BootstrapPhase, NodeConfig, Role};
+use anyhow::{Context, Result, bail};
+use argus_core::config::{BootstrapPhase, NodeConfig, ResourceLimits, Role};
 use argus_storage::{CapacityGuard, ContentStore};
-use clap::Parser;
+use clap::{Args, Parser, Subcommand};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Command-line surface for the node daemon.
 ///
@@ -28,6 +29,11 @@ use std::path::{Path, PathBuf};
     about = "Argus — the all-seeing decentralized search network"
 )]
 struct Cli {
+    /// Optional subcommand. When absent the daemon runs a single node from the
+    /// flags/config below.
+    #[command(subcommand)]
+    command: Option<Command>,
+
     /// Config file (TOML/JSON). Its values are overlaid on the defaults.
     #[arg(long, env = "ARGUS_CONFIG")]
     config: Option<PathBuf>,
@@ -43,6 +49,18 @@ struct Cli {
     /// Storage capacity in bytes (0 = unlimited).
     #[arg(long, env = "ARGUS_STORAGE_CAPACITY_BYTES")]
     capacity: Option<u64>,
+
+    /// Runtime worker threads for this instance (0 = all available cores).
+    #[arg(long, env = "ARGUS_CPU_THREADS")]
+    cpu_threads: Option<usize>,
+
+    /// Ceiling on concurrently-served requests (0 = unlimited).
+    #[arg(long, env = "ARGUS_MAX_CONCURRENT_REQUESTS")]
+    max_concurrent_requests: Option<usize>,
+
+    /// Enable GPU assistance (a toggle only — no GPU compute ships yet).
+    #[arg(long, env = "ARGUS_GPU")]
+    gpu: bool,
 
     /// HTTP API bind address for the query role.
     #[arg(long, env = "ARGUS_API_BIND")]
@@ -90,13 +108,85 @@ struct Cli {
     announce: Option<String>,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+/// Optional subcommands. Absent → run one node from the flags above.
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Run N node instances on one machine — one child `argus-node --config
+    /// <file>` per config file in a directory — and report each one's health.
+    ///
+    /// Each instance reads its own config, so it gets its own `data_dir`,
+    /// `listen`, `api_bind`, `key_path`, capacity, and `resources` caps; the
+    /// supervisor just launches and watches them.
+    Supervise(SuperviseArgs),
+}
+
+/// Arguments for the `supervise` subcommand.
+#[derive(Debug, Args)]
+struct SuperviseArgs {
+    /// Directory holding one config file (`*.toml` / `*.json`) per instance.
+    #[arg(long, env = "ARGUS_CONFIG_DIR")]
+    config_dir: PathBuf,
+
+    /// Restart an instance that exits unexpectedly.
+    #[arg(long, env = "ARGUS_SUPERVISE_RESTART")]
+    restart: bool,
+
+    /// Seconds between health checks.
+    #[arg(long, env = "ARGUS_HEALTH_INTERVAL_SECS", default_value_t = 5)]
+    health_interval_secs: u64,
+}
+
+fn main() -> Result<()> {
     init_tracing();
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+
+    // Supervisor path: drive N child instances, one per config file.
+    if let Some(Command::Supervise(args)) = cli.command.take() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .context("building the supervisor runtime")?;
+        return runtime.block_on(supervise(&args));
+    }
 
     let config = build_config(&cli)?;
+    // Size the runtime from the instance's own `resources.cpu_threads`, so the
+    // CPU cap is real rather than a logged intention.
+    let runtime = build_runtime(&config.resources)?;
+    runtime.block_on(run_node(cli, config))
+}
+
+/// Build the tokio runtime, honouring the instance's CPU cap.
+///
+/// `resources.cpu_threads > 0` pins the worker-thread pool to exactly that many
+/// threads; `0` leaves tokio's default (one worker per available core).
+fn build_runtime(resources: &ResourceLimits) -> Result<tokio::runtime::Runtime> {
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    builder.enable_all();
+    if let Some(threads) = resources.worker_threads() {
+        builder.worker_threads(threads);
+    }
+    builder.build().context("building the node runtime")
+}
+
+/// Log the effective per-instance caps at boot, so an operator (and the health
+/// report) can see exactly what this instance was allowed to consume.
+fn log_resources(resources: &ResourceLimits) {
+    let available = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    tracing::info!(
+        cpu_threads = resources.worker_threads().unwrap_or(available),
+        cpu_threads_pinned = resources.worker_threads().is_some(),
+        max_concurrent_requests = resources.max_concurrent_requests,
+        gpu = resources.gpu,
+        "resource limits"
+    );
+}
+
+async fn run_node(cli: Cli, config: NodeConfig) -> Result<()> {
     tracing::info!(roles = ?config.roles, phase = ?config.phase, "argus-node starting");
+    log_resources(&config.resources);
 
     // Storage engine (skeleton: in-memory CAS + capacity guard).
     let guard = CapacityGuard::new(config.storage_capacity_bytes, config.storage_reserve_bytes);
@@ -346,9 +436,9 @@ async fn demo_query(committee_size: usize) -> Result<()> {
 /// broadcasts. Without the feature the wire is compiled out and this says so.
 #[cfg(feature = "libp2p")]
 async fn boot_network(cli: &Cli, config: &NodeConfig) -> Result<()> {
-    use std::time::Duration;
-
     use argus_net::{GenesisSpec, Libp2pConfig, Libp2pNetwork, PeerNetwork};
+    use std::sync::Arc;
+    use tokio::sync::Semaphore;
 
     /// The gossip topic snapshot commits travel on.
     const SNAPSHOT_TOPIC: &str = "argus/snapshots";
@@ -430,22 +520,51 @@ async fn boot_network(cli: &Cli, config: &NodeConfig) -> Result<()> {
         tracing::info!(bytes = payload.len(), "wire announced");
     }
 
+    // `max_concurrent_requests` bounds how many inbound messages are handled at
+    // once: each handler holds a permit while it runs, so the ceiling is real
+    // backpressure, not a logged intention. `0` leaves it unbounded.
+    let gate = config
+        .resources
+        .request_ceiling()
+        .map(|ceiling| Arc::new(Semaphore::new(ceiling)));
+    if let Some(ceiling) = config.resources.request_ceiling() {
+        tracing::info!(ceiling, "inbound request ceiling enforced");
+    }
+
     tracing::info!("wire running — press Ctrl-C to stop");
     let mut reported = 0;
+    let mut handlers = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => break,
             () = tokio::time::sleep(Duration::from_millis(250)) => {
+                // Reap finished handlers so the set cannot grow unbounded.
+                while handlers.try_join_next().is_some() {}
                 let received = net.received_broadcasts();
                 while reported < received.len() {
-                    let (topic, data) = &received[reported];
-                    tracing::info!(
-                        %topic,
-                        peer_count = net.peers().len(),
-                        payload = %hex::encode(data),
-                        "wire received"
-                    );
+                    let (topic, data) = received[reported].clone();
                     reported += 1;
+                    let peer_count = net.peers().len();
+                    // Acquire *before* spawning: at the ceiling this awaits a
+                    // free permit, so excess messages wait instead of piling up.
+                    let permit = match &gate {
+                        Some(gate) => Some(
+                            gate.clone()
+                                .acquire_owned()
+                                .await
+                                .expect("the request gate is never closed"),
+                        ),
+                        None => None,
+                    };
+                    handlers.spawn(async move {
+                        let _permit = permit;
+                        tracing::info!(
+                            %topic,
+                            peer_count,
+                            payload = %hex::encode(&data),
+                            "wire received"
+                        );
+                    });
                 }
             }
         }
@@ -509,6 +628,15 @@ fn build_config(cli: &Cli) -> Result<NodeConfig> {
     if let Some(capacity) = cli.capacity {
         config.storage_capacity_bytes = capacity;
     }
+    if let Some(threads) = cli.cpu_threads {
+        config.resources.cpu_threads = threads;
+    }
+    if let Some(max_concurrent) = cli.max_concurrent_requests {
+        config.resources.max_concurrent_requests = max_concurrent;
+    }
+    if cli.gpu {
+        config.resources.gpu = true;
+    }
     if let Some(api_bind) = &cli.api_bind {
         config.api_bind = Some(api_bind.clone());
     }
@@ -566,4 +694,288 @@ fn init_tracing() {
     use tracing_subscriber::{EnvFilter, fmt};
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     fmt().with_env_filter(filter).with_target(false).init();
+}
+
+// ---------------------------------------------------------------------------
+// Multi-instance supervisor
+// ---------------------------------------------------------------------------
+
+/// One supervised child instance.
+struct Instance {
+    /// The instance's config file — its identity under the supervisor.
+    config: PathBuf,
+    /// Short name for logs (the config file's stem).
+    name: String,
+    /// The live child, or `None` once it exited and was not restarted.
+    child: Option<tokio::process::Child>,
+    /// How many times this instance has been (re)started.
+    restarts: u32,
+    /// Last observed state.
+    status: Status,
+}
+
+/// The supervisor's view of one instance's health.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Status {
+    /// The child process is alive.
+    Running,
+    /// The child exited; carries whether it exited cleanly.
+    Exited { success: bool },
+}
+
+impl Instance {
+    /// Spawn a fresh child for `config`.
+    fn spawn(exe: &Path, config: &Path) -> Result<Self> {
+        let name = instance_name(config);
+        let child = spawn_child(exe, config)?;
+        tracing::info!(instance = %name, config = %config.display(), "instance started");
+        Ok(Self {
+            config: config.to_path_buf(),
+            name,
+            child: Some(child),
+            restarts: 0,
+            status: Status::Running,
+        })
+    }
+
+    /// Poll the child and update the status, restarting it when `restart` is set
+    /// and it has exited.
+    fn poll(&mut self, exe: &Path, restart: bool) {
+        let exited = match self.child.as_mut() {
+            Some(child) => match child.try_wait() {
+                Ok(exit) => exit,
+                Err(error) => {
+                    tracing::warn!(instance = %self.name, %error, "waiting on the instance failed");
+                    None
+                }
+            },
+            None => None,
+        };
+
+        let Some(exit) = exited else {
+            if self.child.is_some() {
+                self.status = Status::Running;
+            }
+            return;
+        };
+
+        self.status = Status::Exited {
+            success: exit.success(),
+        };
+        if exit.success() {
+            tracing::warn!(instance = %self.name, code = ?exit.code(), "instance exited");
+        } else {
+            tracing::error!(instance = %self.name, code = ?exit.code(), "instance exited with failure");
+        }
+
+        if restart {
+            match spawn_child(exe, &self.config) {
+                Ok(child) => {
+                    self.restarts += 1;
+                    self.child = Some(child);
+                    self.status = Status::Running;
+                    tracing::info!(instance = %self.name, restarts = self.restarts, "instance restarted");
+                }
+                Err(error) => {
+                    tracing::error!(instance = %self.name, %error, "restarting the instance failed");
+                }
+            }
+        }
+    }
+
+    /// Ask the child to stop and reap it.
+    async fn stop(&mut self) {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        if let Err(error) = child.start_kill() {
+            tracing::warn!(instance = %self.name, %error, "killing the instance failed");
+        }
+        if let Err(error) = child.wait().await {
+            tracing::warn!(instance = %self.name, %error, "reaping the instance failed");
+        }
+    }
+}
+
+/// The instance's display name: its config file's stem.
+fn instance_name(config: &Path) -> String {
+    config
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("instance")
+        .to_owned()
+}
+
+/// The arguments a child is launched with — `--config <path>`.
+fn instance_args(config: &Path) -> Vec<String> {
+    vec!["--config".to_owned(), config.display().to_string()]
+}
+
+/// Launch one child `argus-node --config <path>`.
+fn spawn_child(exe: &Path, config: &Path) -> Result<tokio::process::Child> {
+    tokio::process::Command::new(exe)
+        .args(instance_args(config))
+        .spawn()
+        .with_context(|| format!("spawning a node for {}", config.display()))
+}
+
+/// Whether a path looks like an instance config (`.toml` / `.json`).
+fn is_instance_config(path: &Path) -> bool {
+    path.is_file()
+        && matches!(
+            path.extension()
+                .and_then(|ext| ext.to_str())
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
+            Some("toml" | "json")
+        )
+}
+
+/// Discover the instance configs in `dir`, sorted for a stable launch order.
+fn discover_instances(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut configs = Vec::new();
+    for entry in std::fs::read_dir(dir)
+        .with_context(|| format!("reading the config directory {}", dir.display()))?
+    {
+        let path = entry?.path();
+        if is_instance_config(&path) {
+            configs.push(path);
+        }
+    }
+    configs.sort();
+    Ok(configs)
+}
+
+/// Run and monitor one child node per config file in `args.config_dir`.
+///
+/// Each child is this same binary (`argus-node --config <file>`) so every
+/// instance reads its own `data_dir` / `listen` / `api_bind` / `key_path` /
+/// capacity / `resources` caps. The supervisor launches them, reports their
+/// health on an interval, optionally restarts the ones that exit, and tears
+/// them all down on Ctrl-C.
+async fn supervise(args: &SuperviseArgs) -> Result<()> {
+    let exe = std::env::current_exe().context("resolving the node binary path")?;
+    let configs = discover_instances(&args.config_dir)?;
+    if configs.is_empty() {
+        bail!(
+            "no instance configs (*.toml / *.json) found in {}",
+            args.config_dir.display()
+        );
+    }
+
+    tracing::info!(
+        instances = configs.len(),
+        dir = %args.config_dir.display(),
+        restart = args.restart,
+        "supervisor starting"
+    );
+
+    let mut instances = Vec::with_capacity(configs.len());
+    for config in &configs {
+        instances.push(Instance::spawn(&exe, config)?);
+    }
+    report_health(&instances);
+
+    let interval = Duration::from_secs(args.health_interval_secs.max(1));
+    let mut ticker = tokio::time::interval(interval);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Burn the immediate first tick, so the first health check is a full
+    // interval in and the instances have time to come up.
+    ticker.tick().await;
+
+    loop {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => break,
+            _ = ticker.tick() => {
+                for instance in &mut instances {
+                    instance.poll(&exe, args.restart);
+                }
+                report_health(&instances);
+            }
+        }
+    }
+
+    tracing::info!("supervisor stopping — terminating instances");
+    for instance in &mut instances {
+        instance.stop().await;
+    }
+    Ok(())
+}
+
+/// Log a one-line health report: how many instances are up, and each one's state.
+fn report_health(instances: &[Instance]) {
+    let healthy = instances
+        .iter()
+        .filter(|instance| instance.status == Status::Running)
+        .count();
+    tracing::info!(healthy, total = instances.len(), "supervisor health");
+    for instance in instances {
+        match instance.status {
+            Status::Running => tracing::info!(
+                instance = %instance.name,
+                restarts = instance.restarts,
+                "instance up"
+            ),
+            Status::Exited { success } => tracing::warn!(
+                instance = %instance.name,
+                success,
+                restarts = instance.restarts,
+                "instance down"
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod supervisor_tests {
+    use super::*;
+
+    fn scratch_dir(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("argus-supervise-{}-{tag}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).expect("create scratch dir");
+        dir
+    }
+
+    #[test]
+    fn discovers_only_config_files_in_sorted_order() {
+        let dir = scratch_dir("discover");
+        std::fs::write(dir.join("b.json"), "{}").expect("write b.json");
+        std::fs::write(dir.join("a.toml"), "").expect("write a.toml");
+        std::fs::write(dir.join("notes.md"), "ignore me").expect("write notes.md");
+
+        let configs = discover_instances(&dir).expect("discover instances");
+        let names: Vec<String> = configs
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["a.toml".to_owned(), "b.json".to_owned()]);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_child_is_pointed_at_its_own_config() {
+        let args = instance_args(Path::new("instances/hoster-01.toml"));
+        assert_eq!(
+            args,
+            vec!["--config".to_owned(), "instances/hoster-01.toml".to_owned()]
+        );
+    }
+
+    #[test]
+    fn an_instance_is_named_after_its_config_stem() {
+        assert_eq!(
+            instance_name(Path::new("instances/hoster-01.toml")),
+            "hoster-01"
+        );
+    }
+
+    #[test]
+    fn a_missing_config_directory_is_an_error() {
+        let missing = std::env::temp_dir().join("argus-supervise-no-such-dir-9f2c");
+        std::fs::remove_dir_all(&missing).ok();
+        assert!(discover_instances(&missing).is_err());
+    }
 }

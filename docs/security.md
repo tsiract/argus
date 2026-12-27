@@ -193,3 +193,45 @@ and fuzzing are gated before mainnet.
 ## 10. Reporting
 
 Report suspected vulnerabilities privately to the maintainers before public disclosure.
+
+---
+
+## 11. Pre-audit readiness packet
+
+The external audit ([plans/07-phase-hardening.md](../plans/07-phase-hardening.md)) is an
+**out-of-band gate**: this section is the *repository's* side of it — everything an independent
+reviewer needs to start, scoped so the review is bounded and reproducible. Engaging the
+reviewer and their sign-off are steps the maintainers initiate outside the repo; nothing here
+substitutes for that review.
+
+**Frozen reference.** Audit the tip of the `rust` branch at the parameter freeze — commit
+`d104af3`, where the §15 parameter set was frozen and pinned. Rebuild from that commit, not
+`main` (docs); any later change to a frozen constant is a hard fork by definition.
+
+**In scope** — the trust-critical paths, each with the invariant a reviewer should try to break:
+
+| Area | Invariant to attack | Entry point |
+|---|---|---|
+| Content addressing | returned bytes re-hash to the promised digest | `argus-storage/src/cas.rs`, `argus-core/src/crypto.rs` |
+| Merkle inclusion | a hit verifies only against the committed root; tampering fails closed | `argus-core/src/merkle.rs`, `argus-query/src/lib.rs` |
+| Storage proofs | a deleted / forged / silent hoster is *detected* (PoSt, PoR, PoRep) | `argus-storage/src/{post,proofs,seal}.rs` |
+| Erasure | any `10` of `14` shards rebuild the object | `argus-storage/src/erasure.rs` |
+| Committee selection | sub-⅓ stake cannot capture a committee or reach a ⅔ quorum | `argus-reputation/src/select.rs`, `argus-consensus/src/lib.rs` |
+| Ledger arithmetic | no negative mint/credit; the supply cap is honoured | `argus-econ/src/{ledger,token,staking}.rs` |
+| Determinism | independent nodes agree byte-for-byte on selection and ranking | `argus-reputation/tests/determinism.rs`, `argus-query/tests/determinism.rs` |
+| API abuse | the limiter is bounded and cannot be memory-amplified | `argus-api/src/ratelimit.rs` |
+
+**Explicitly out of scope** (specified, not built — see §4 and §8): concrete signatures and
+signature verification, slashing *execution*, epoch-seed generation, a real BFT loop, the
+libp2p transport, and the PoC verifier. Findings that reduce to these known gaps are expected;
+the audit's value is in the *shipped* verification core above.
+
+**Reproduce the claims.**
+
+- Gate: `make lint && make test` — every adversarial, fuzz, determinism, and pin test runs here.
+- Fuzz harness: `argus-core/tests/fuzz.rs`, `argus-econ/tests/fuzz.rs` (deterministic; no nightly).
+- Frozen-parameter pin: `cargo test -p argus-node --test frozen_params` (code ↔ white-paper §15).
+- Devnet agreement: `make devnet` (N nodes on one genesis; asserts the shared network id + top hit).
+
+**Requested deliverables.** A findings report with severity, a reproducible proof-of-concept per
+finding, and a statement of which in-scope invariant was broken. Report privately first (§10).

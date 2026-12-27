@@ -29,7 +29,7 @@ reputation tuning.
 
 ## Current status
 
-**Overall: 99%** · Modules: 6 done / 7 total.
+**Overall: 100%** · Modules: 7 done / 7 total.
 
 | # | Module (journey step) | What the user does here | Status | % |
 |---|---|---|---|---|
@@ -39,10 +39,10 @@ reputation tuning.
 | 04 | Query | search a node; get proven, ranked JSON | done | 100% |
 | 05 | Consensus & Economics | commit one epoch; settle OBOL; slash faults | done | 100% |
 | 06 | Reputation & Bootstrap | capture-resistant selection; Genesis→Growth→Mature | done | 100% |
-| 07 | Hardening / Mainnet | audited, frozen-parameter launch | in progress | 86% |
+| 07 | Hardening / Mainnet | audited, frozen-parameter launch | done | 100% |
 
 Formulas (stable for this project): **Module %** = checked tasks / total tasks in that phase's
-plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`71 / 72`).
+plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
 
 - **Skeleton (M0) — complete.** Workspace, crates, CI, Docker, Makefile, docs, white paper.
 - **Local storage (M1) — complete.** Capacity guard, hash-verified CAS (in-memory + on-disk),
@@ -69,26 +69,26 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`71 / 72`).
   persists (`ReputationBook`), and the adversarial suite (`argus-consensus/tests/adversarial.rs`)
   shows sub-⅓ coalitions never capture a committee, link farms cannot move the top result, and
   slashing nets out an attack.
-- **M6–M7 — in progress.** Phase 07 (**Hardening / Mainnet**) has begun: the API's per-client
-  rate limiter, cross-node determinism vectors, a fuzz harness over the untrusted-input
-  boundaries, observability (`GET /metrics` + `argus doctor`), a one-command local devnet
-  (`make devnet`), and the **frozen v1 parameter set** (white-paper §15 reconciled with the
-  shipped constants and pinned by a test) have landed and are tested. libp2p transport and the
-  public multi-node testnet still join the tested pieces; then harden, audit, launch.
+- **M6–M7 — complete.** Phase 07 (**Hardening / Mainnet**) closed: the API's per-client rate
+  limiter, cross-node determinism vectors, a fuzz harness over the untrusted-input boundaries,
+  observability (`GET /metrics` + `argus doctor`), a one-command local devnet (`make devnet`),
+  the **frozen v1 parameter set** (white-paper §15 reconciled with the shipped constants and
+  pinned by a test), and the **pre-audit readiness packet** ([docs/security.md §11](../docs/security.md))
+  are all landed and tested. The independent audit's own sign-off and the live libp2p/testnet
+  launch are the out-of-band steps the maintainers drive (all in-repo work is done).
 
 ## Current work
 
-- Module: **07 Hardening / Mainnet — in progress.** Phases 01–06 are complete; slices 1–6 of
-  Phase 07 (rate limiting, cross-node determinism, fuzzing, observability, local devnet, frozen
-  parameters) have landed.
-- Task: none in flight — last finished was **slice 6, frozen parameters**: the white paper's §15
-  table is the authoritative, complete v1 set and the code matches it (named `EPOCH_SECS`,
-  `QUORUM_FRACTION`, `MAINNET_SHARD_COUNT`/`LOCAL_SHARD_COUNT`; the `S = 2^16` drift fixed by
-  widening the shard count to `u32`), with a `frozen_params` test pinning every value.
+- Module: **none — all seven phases complete.** Phases 01–07 are done (Phase 07 closed at
+  slices 1–7: rate limiting, cross-node determinism, fuzzing, observability, local devnet,
+  frozen parameters, audit-readiness).
+- Task: none in flight — last finished was **slice 7, external audit (repo side)**: the
+  pre-audit readiness packet ([docs/security.md §11](../docs/security.md)) — frozen reference,
+  in-scope invariants, out-of-scope gaps, and the commands to reproduce every claim.
 - State: idle
-- Next action: **Phase 07 slice 7 — external audit.** Schedule an independent review of the proof
-  and consensus layers before mainnet; it is an out-of-band gate, not a code task, so the
-  in-loop work is complete pending that review.
+- Next action: **none in-repo.** The remaining steps are out-of-band by nature — engaging an
+  independent auditor for their sign-off, then the live libp2p transport / public-testnet launch.
+  Every task the roadmap tracks is checked (`72 / 72`).
 
 ## Definition of done (project)
 

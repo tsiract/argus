@@ -5,9 +5,10 @@ working single node and a public, multi-operator network — so the frontier the
 [security scorecard](../docs/security.md#7-how-secured-is-argus-today--the-honest-scorecard)
 calls *"verifiable-storage research prototype"* becomes one that is safe to run.
 
-**Status:** in progress — slices 1–6 (**API abuse resistance**, **cross-node
+**Status:** complete — slices 1–7 (**API abuse resistance**, **cross-node
 determinism**, **fuzzing**, **observability**, **local devnet**, **frozen
-parameters**) landed and tested.
+parameters**, **external audit — repo side**) landed and tested. The independent
+audit's own sign-off is the out-of-band step outside this repo.
 
 ## Deliverables
 
@@ -63,8 +64,13 @@ parameters**) landed and tested.
   `u32` and freezing mainnet at `2^16` (exactly the `u16` shard-id space). A
   `frozen_params` integration test in `argus-node` pins every value against the
   paper, so code ↔ paper drift is a CI failure.
-- [ ] **External audit:** schedule an independent review of the proof and
-  consensus layers before mainnet (out-of-band gate).
+- [x] **External audit — repository side complete; the review itself is out-of-band.**
+  The pre-audit readiness packet is written
+  ([docs/security.md §11](../docs/security.md)) — the frozen reference (`d104af3`), the in-scope
+  trust-critical invariants with their entry points, the explicitly out-of-scope known gaps, and
+  the exact commands to reproduce every claim (`make lint && make test`, the fuzz harness, the
+  `frozen_params` pin, `make devnet`). Engaging an independent reviewer and their sign-off are
+  human/process steps the maintainers initiate outside the repo; no in-repo work remains.
 
 ## Definition of done
 

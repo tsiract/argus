@@ -130,7 +130,7 @@ epochs, hosters answer queries continuously and settle asynchronously.
 ## 4. Actors and roles
 
 A single process may hold several roles (see `Role` in
-[config.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-core/src/config.rs)).
+[config.rs](crates/argus-core/src/config.rs)).
 
 | Role | Incentive | Proof obligation |
 |---|---|---|
@@ -151,7 +151,7 @@ does not earn for serving its own clients* — self-dealing is excluded at settl
 ### 5.1 Content addressing
 
 Every byte blob is identified by `Hash = BLAKE3(canonical_bytes) ∈ {0,1}^256`
-([crypto.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-core/src/crypto.rs)).
+([crypto.rs](crates/argus-core/src/crypto.rs)).
 This gives deduplication for free and makes "did you return the right bytes?" a
 one-equation check.
 
@@ -159,22 +159,22 @@ one-equation check.
 
 A **document** is a crawled web object: `DocId` is a UUIDv7 (time-sortable), `content_hash`
 is the blob hash of its canonicalized bytes. A `CrawledDoc`
-([wire.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-core/src/wire.rs))
+([wire.rs](crates/argus-core/src/wire.rs))
 carries `doc_id`, `url`, `content_hash`, and a crawler **signature**.
 
 ### 5.3 Shards
 
 The index is partitioned by **term** into `S = 2^16` shards: `ShardId = H(term) mod S`.
 Storage replicas are partitioned by **content** into Reed–Solomon `10+4`
-([erasure.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/erasure.rs)).
+([erasure.rs](crates/argus-storage/src/erasure.rs)).
 
 ### 5.4 Merkle commitments
 
 Two Merkle trees anchor everything
-([merkle.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-core/src/merkle.rs)):
+([merkle.rs](crates/argus-core/src/merkle.rs)):
 
 - **Index tree** — leaves are postings; committed per shard, folded into the epoch root
-  ([snapshot.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-consensus/src/snapshot.rs)).
+  ([snapshot.rs](crates/argus-consensus/src/snapshot.rs)).
 - **Storage tree** — leaves are (replica) data blocks; committed per stored blob, used by
   PoSt/PoR challenges.
 
@@ -212,7 +212,7 @@ Spec: [proof-of-spacetime.md](docs/protocols/proof-of-spacetime.md).
 ### 6.4 Proof-of-Retrieval (PoR)
 
 *"Did you actually serve the bytes you charged for?"*
-A `Receipt` ([wire.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-core/src/wire.rs))
+A `Receipt` ([wire.rs](crates/argus-core/src/wire.rs))
 records `(query_id, doc_id, content_hash, bytes, served_at, hoster_id)` plus a signature
 and a byte-range commitment. The consumer confirms delivery; the receipt is settled
 against the hoster's stake. A disputed receipt that fails hash-check is a fault.
@@ -229,13 +229,13 @@ Spec: [proof-of-retrieval.md](docs/protocols/proof-of-retrieval.md).
 
 The index is a **term-sharded inverted index** plus a **forward/link graph**.
 
-- **ShardMap** ([shard.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-index/src/shard.rs)):
+- **ShardMap** ([shard.rs](crates/argus-index/src/shard.rs)):
   deterministic `term → ShardId`. Determinism matters: every peer agrees which hosters
   *should* hold a term, so "I don't have that shard" is checkable against assignment.
-- **InvertedIndex** ([inverted.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-index/src/inverted.rs)):
+- **InvertedIndex** ([inverted.rs](crates/argus-index/src/inverted.rs)):
   postings of `(DocId, tf, positions)` per term, with `postings_root` and `shard_root`
   Merkle commitments so any posting can be proven included.
-- **ForwardIndex** ([forward.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-index/src/forward.rs)):
+- **ForwardIndex** ([forward.rs](crates/argus-index/src/forward.rs)):
   `DocRecord` per document + a **reverse link graph**. Crucially, links point at
   **content hashes**, not URLs — so anchor text cannot be fabricated without also
   fabricating the target's bytes (§8.3).
@@ -250,11 +250,11 @@ all shard roots.
 ### 8.1 Scatter-gather
 
 A query node normalizes the query
-([normalize.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-crawler/src/normalize.rs)),
+([normalize.rs](crates/argus-crawler/src/normalize.rs)),
 computes the involved shards, and fans out to the peers holding them
-([query/lib.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-query/src/lib.rs)).
+([query/lib.rs](crates/argus-query/src/lib.rs)).
 Hosters return `Hit`s with proofs; the query node aggregates with a **minimum-agreement**
-rule ([`ResponseAggregator`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-query/src/lib.rs))
+rule ([`ResponseAggregator`](crates/argus-query/src/lib.rs))
 and **verifies every included posting** against the shard root.
 
 ### 8.2 Ranking
@@ -271,7 +271,7 @@ score(d, q) = w_bm25 · BM25(d, q)  +  w_trust · Trust(d)
 
 The critical rule: **a hoster reports features, never scores.** Even a malicious Hoster
 cannot manipulate the final order, because the consumer recomputes it from proven
-features. See [rank.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-query/src/rank.rs).
+features. See [rank.rs](crates/argus-query/src/rank.rs).
 
 ### 8.3 Manipulation-resistant trust
 
@@ -296,7 +296,7 @@ structural here rather than a moderation afterthought.
 
 A hoster's score blends availability, retrieval success, latency, and — multiplicatively
 decaying — **proven faults**
-([score.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-reputation/src/score.rs)):
+([score.rs](crates/argus-reputation/src/score.rs)):
 
 ```
 score = clamp( w_a·availability + w_r·retrieval − w_l·latency_penalty ) · decay^proven_faults
@@ -309,7 +309,7 @@ Faults are *exponential* poison: one provable lie is far worse than one slow res
 Selecting the **top-15 by score** is exactly the wrong move: it is a **capture surface**.
 An attacker who briefly tops the leaderboard owns the committee. Instead Argus selects 15
 by **stake-weighted reservoir sampling** (Efraimidis–Spirakis), seeded per epoch
-([select.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-reputation/src/select.rs)):
+([select.rs](crates/argus-reputation/src/select.rs)):
 
 > Each candidate draws `key = u^(1/w)` with `u ~ U(0,1)`; the 15 largest keys form the
 > committee. Larger stake → higher chance, but **any** staked peer can be chosen, and the
@@ -324,7 +324,7 @@ unmanipulable in advance.
 
 ## 10. Consensus
 
-Argus runs a small **BFT committee** ([consensus/lib.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-consensus/src/lib.rs))
+Argus runs a small **BFT committee** ([consensus/lib.rs](crates/argus-consensus/src/lib.rs))
 that co-signs exactly one object per epoch:
 
 ```
@@ -333,7 +333,7 @@ SnapshotCommit {
 }
 ```
 
-- **Quorum** is ⅔ of committee stake ([`Committee::has_quorum`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-consensus/src/lib.rs)).
+- **Quorum** is ⅔ of committee stake ([`Committee::has_quorum`](crates/argus-consensus/src/lib.rs)).
 - There is **no general VM**. "Smart contracts" are a known attack surface and a known
   complexity sink; Argus deliberately omits them. Disputes are resolved by deterministic
   proof checks, not by executing arbitrary code.
@@ -349,7 +349,7 @@ SnapshotCommit {
 
 `OBOL` is the work-token, denominated in **micro-OBOL** (`1 OBOL = 1_000_000 µOBOL`).
 Fixed supply: **1,000,000,000 OBOL**
-([token.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-econ/src/token.rs)).
+([token.rs](crates/argus-econ/src/token.rs)).
 The name is deliberate: in myth, *obols* were placed with the dead to pay passage — here,
 the token pays for the **passage of data**.
 
@@ -368,9 +368,9 @@ resource consumption**, not against a hash race.
 ### 11.3 Staking and slashing
 
 Hoster/validator eligibility requires a **stake**
-([staking.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-econ/src/staking.rs)).
+([staking.rs](crates/argus-econ/src/staking.rs)).
 A **provable fault** slashes the stake
-([`StakeTable::slash`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-econ/src/staking.rs)):
+([`StakeTable::slash`](crates/argus-econ/src/staking.rs)):
 
 - failed PoSt challenge → slash
 - PoR receipt failing hash-check → slash
@@ -380,10 +380,10 @@ Slashing is the enforcement arm of every proof above.
 
 ### 11.4 Metering
 
-`MeterBook` ([meter.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-econ/src/meter.rs))
+`MeterBook` ([meter.rs](crates/argus-econ/src/meter.rs))
 turns `Meter` events (`StorageProven`, `RetrievalServed`, `CrawlAccepted`) into `Payout`s
 at epoch close, using `Rates`. The `Ledger`
-([ledger.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-econ/src/ledger.rs))
+([ledger.rs](crates/argus-econ/src/ledger.rs))
 implements mint/credit/transfer/burn with explicit overdraft rejection (a bug class we
 test for directly).
 
@@ -398,7 +398,7 @@ addresses). This removes a trivial "pay yourself to mint" inflation loop.
 
 Fixed supply, and the subsidy is **cap-bounded** — no epoch may push the running total past
 `TOTAL_SUPPLY_MICRO`. Its shape is phase-parameterised by
-[`epoch_emission`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-econ/src/token.rs):
+[`epoch_emission`](crates/argus-econ/src/token.rs):
 a flat, heavy subsidy in **Genesis**, a geometric **halving** taper through **Growth**, and
 an **asymptotic tail** in **Mature** that decays toward — but never past — the 1e9 cap.
 Emission is therefore **front-loaded to bootstrap supply** without ever becoming a cliff:
@@ -464,7 +464,7 @@ informations"* — is answered on three levels:
 
 *"Maybe the project won't work if there are few in the network?"* — a real risk, answered
 structurally. Trust and incentives are **phase-parameterised**
-([config.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-core/src/config.rs),
+([config.rs](crates/argus-core/src/config.rs),
 [docs/bootstrap/cold-start.md](docs/bootstrap/cold-start.md)):
 
 | Phase | Committee `k` | Quorum | Trust posture | Emission |
@@ -477,7 +477,7 @@ Transitions are triggered by **real stake and peer count**, not by a date. Becau
 committee only **grows**, soundness never regresses; and because Genesis validators are
 **explicitly** privileged (and their privilege **expires**), the bootstrap is honest about
 its own centralization instead of hiding it. See
-[`BootstrapPhase::committee_size`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-core/src/config.rs).
+[`BootstrapPhase::committee_size`](crates/argus-core/src/config.rs).
 
 How a *new* peer actually finds this network and pulls the data — genesis identity, DNS
 seeds and Kademlia discovery, the initial snapshot download, and per-epoch shard diffs — is

@@ -28,19 +28,19 @@ They are complementary, not alternatives — together they cover the whole life 
 
 Every protocol, on failure, produces a **falsifiable statement** a validator can check
 deterministically. That statement triggers **slashing** in
-[`argus-econ`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-econ/src/staking.rs).
+[`argus-econ`](../../crates/argus-econ/src/staking.rs).
 Proofs without consequences are theatre; here every proof is backed by collateral.
 
 ## Shared machinery
 
 - **Content addressing:** `Hash = BLAKE3(bytes)`
-  ([crypto.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-core/src/crypto.rs)).
+  ([crypto.rs](../../crates/argus-core/src/crypto.rs)).
 - **Merkle inclusion:** one implementation, shared by index and storage
-  ([merkle.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-core/src/merkle.rs)).
+  ([merkle.rs](../../crates/argus-core/src/merkle.rs)).
 - **Challenge/response wire types:** `Challenge`, `ChallengeResponse`, `LeafOpening`,
-  `Receipt` ([wire.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-core/src/wire.rs)).
+  `Receipt` ([wire.rs](../../crates/argus-core/src/wire.rs)).
 - **Verification helpers:** `verify_retrieval`, `verify_storage_challenge`, `replica_tag`
-  ([proofs.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/proofs.rs)).
+  ([proofs.rs](../../crates/argus-storage/src/proofs.rs)).
 
 ## Design rule
 

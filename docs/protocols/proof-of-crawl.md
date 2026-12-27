@@ -40,7 +40,7 @@ must arrive at the same `content_hash`. The canonical form is versioned with
 
 - **Reward:** crawl subsidy on acceptance (a `Meter::CrawlAccepted` event).
 - **Slash:** a PoC contradiction that survives re-fetch slashes the dishonest crawler's
-  stake ([`StakeTable::slash`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-econ/src/staking.rs)).
+  stake ([`StakeTable::slash`](../../crates/argus-econ/src/staking.rs)).
 
 ## 4. Why it matters
 

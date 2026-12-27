@@ -21,12 +21,12 @@ Each replica is **sealed** with a **replica tag** derived from data unique to th
 tag_i = H( commitment ‖ replica_index i ‖ hoster_id )
 ```
 
-Implemented by [`replica_tag`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/proofs.rs),
+Implemented by [`replica_tag`](../../crates/argus-storage/src/proofs.rs),
 with the store-time `tag → root` bookkeeping and fault detection in
-[`seal`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/seal.rs)
-([`seal_replicas`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/seal.rs),
-[`SealRegistry`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/seal.rs),
-[`detect_shared_tag`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/seal.rs)).
+[`seal`](../../crates/argus-storage/src/seal.rs)
+([`seal_replicas`](../../crates/argus-storage/src/seal.rs),
+[`SealRegistry`](../../crates/argus-storage/src/seal.rs),
+[`detect_shared_tag`](../../crates/argus-storage/src/seal.rs)).
 Because `replica_index` and `hoster_id` enter the hash, two *physical* copies of the same
 data under the same hoster must produce **different** tags, and a single stored copy
 **cannot** answer for two distinct tags without a shared tag — which `detect_shared_tag`

@@ -34,7 +34,7 @@ ChallengeResponse {
 }
 ```
 
-Verified by [`verify_storage_challenge`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/proofs.rs)
+Verified by [`verify_storage_challenge`](../../crates/argus-storage/src/proofs.rs)
 against `blob_root`.
 
 ## 2. Why random, why now
@@ -49,9 +49,9 @@ against `blob_root`.
 ## 3. Reward & slashing
 
 - **Reward:** a `Meter::StorageProven` event per epoch per proven shard
-  ([meter.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-econ/src/meter.rs)).
+  ([meter.rs](../../crates/argus-econ/src/meter.rs)).
 - **Slash:** missing the deadline, or failing an inclusion proof, is a **provable fault** →
-  [`StakeTable::slash`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-econ/src/staking.rs).
+  [`StakeTable::slash`](../../crates/argus-econ/src/staking.rs).
 
 The user's phrasing — *"no data returned means the hoster is useless and its own standing
 degrades"* — is implemented *exactly* here: no answer ⇒ fault ⇒ reputation decays and stake
@@ -59,7 +59,7 @@ is seized.
 
 ## 4. Capacity pressure
 
-PoSt plus the [`CapacityGuard`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/capacity.rs)
+PoSt plus the [`CapacityGuard`](../../crates/argus-storage/src/capacity.rs)
 creates the right pressure:
 
 - If a hoster is full, `admit()` refuses new writes with `CapacityExceeded` (an explicit

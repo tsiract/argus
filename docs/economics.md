@@ -7,13 +7,13 @@ crawled, epochs validated.
 ## 1. Unit & supply
 
 - `1 OBOL = 1_000_000 µOBOL` (micro-OBOL) — all internal accounting is integer µOBOL
-  ([token.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-econ/src/token.rs)).
+  ([token.rs](../crates/argus-econ/src/token.rs)).
 - **Fixed supply: 1,000,000,000 OBOL** (`TOTAL_SUPPLY_MICRO`).
 - A genesis subsidy (`GENESIS_EPOCH_SUBSIDY_MICRO`) is released during Genesis, **halves**
   through Growth, and decays as an **asymptotic tail** through Mature — see §7.
 
 Using integers (never floats) for balances removes a whole class of rounding/overflow
-bugs; the [`Ledger`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-econ/src/ledger.rs)
+bugs; the [`Ledger`](../crates/argus-econ/src/ledger.rs)
 rejects overdrafts explicitly.
 
 ## 2. How value is earned (the "token of work")
@@ -30,14 +30,14 @@ hash race.
 | Validate an epoch | ≥ ⅔ co-sign | epoch reward + fees |
 
 Each row maps to a `Meter` variant
-([wire.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-core/src/wire.rs))
+([wire.rs](../crates/argus-core/src/wire.rs))
 and is turned into a `Payout` by
-[`MeterBook`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-econ/src/meter.rs).
+[`MeterBook`](../crates/argus-econ/src/meter.rs).
 
 ## 3. Staking
 
 To be *eligible* to answer or validate, a peer commits **stake**
-([staking.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-econ/src/staking.rs)).
+([staking.rs](../crates/argus-econ/src/staking.rs)).
 Stake does three jobs:
 
 1. **Eligibility** — zero-stake peers are not selected.
@@ -47,7 +47,7 @@ Stake does three jobs:
 ## 4. Slashing
 
 A **provable fault** seizes stake
-([`StakeTable::slash`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-econ/src/staking.rs)):
+([`StakeTable::slash`](../crates/argus-econ/src/staking.rs)):
 
 | Fault | Detected by |
 |---|---|
@@ -79,15 +79,15 @@ Meter events ──MeterBook::settle──▶ Payouts ──Ledger──▶ bala
                                         (part of SnapshotCommit)
 ```
 
-Rates live in [`Rates`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-econ/src/meter.rs)
+Rates live in [`Rates`](../crates/argus-econ/src/meter.rs)
 so they can be tuned by governance within bounds without touching the accounting code.
 
 ## 7. Emission schedule (front-loaded, then a long tail)
 
 Emission is **cap-bounded**: no epoch may push the running total past `TOTAL_SUPPLY_MICRO`.
-The shape changes by [`BootstrapPhase`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-core/src/config.rs)
+The shape changes by [`BootstrapPhase`](../crates/argus-core/src/config.rs)
 and is computed by
-[`epoch_emission`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-econ/src/token.rs):
+[`epoch_emission`](../crates/argus-econ/src/token.rs):
 
 | Phase | Emission per epoch | Rationale |
 |---|---|---|
@@ -106,7 +106,7 @@ the `token.rs` tests).
 
 1. `Σ balances ≤ TOTAL_SUPPLY_MICRO` at all times.
 2. No transfer/burn may make a balance negative
-   ([tested](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-econ/src/ledger.rs)).
+   ([tested](../crates/argus-econ/src/ledger.rs)).
 3. Every payout traces to at least one verified `Meter` event.
 4. Self-consumption yields zero payout.
 

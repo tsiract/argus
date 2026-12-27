@@ -18,10 +18,10 @@ Argus is built on one rule: **verify, don't trust.** A node never believes anoth
 
 - **Content addressing.** Every byte is named by its BLAKE3 hash; a retrieval is valid
   only if the returned bytes re-hash to the promised digest
-  ([crypto.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-core/src/crypto.rs),
-  [proofs.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/proofs.rs)).
+  ([crypto.rs](../crates/argus-core/src/crypto.rs),
+  [proofs.rs](../crates/argus-storage/src/proofs.rs)).
 - **Merkle proofs.** Answers carry inclusion proofs binding each result to a committed
-  root ([merkle.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-core/src/merkle.rs)).
+  root ([merkle.rs](../crates/argus-core/src/merkle.rs)).
 - **Provable fault, not opinion.** Misbehaviour is reduced to a falsifiable statement a
   validator checks deterministically → **slash the stake**. No tribunals, no VM.
 - **No trusted third party.** There is no privileged mint, no admin key, no general-purpose
@@ -58,17 +58,17 @@ Each row is an attacker goal and the mechanism that answers it, with how far it 
 
 | Attacker goal | Mechanism | Where | Status |
 |---|---|---|---|
-| Delete data, claim to store it | PoSt random challenge → Merkle opening → slash | [post.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/post.rs), [proofs.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/proofs.rs) | **Shipped** (detection) |
-| "Store once, claim 4 replicas" | PoRep per-replica tags + `detect_shared_tag` | [seal.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/seal.rs) | **Shipped** (detection) |
-| Charge for bytes, serve junk | PoR hash check on the returned bytes | [proofs.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/proofs.rs) | **Shipped** |
-| Feed a fake/forged index answer | Merkle proof per hit + min-agreement across hosters | [lib.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-query/src/lib.rs) | **Shipped** |
-| Manipulate ranking | client-side re-rank over proven features; hoster never sets the final score | [scatter.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-query/src/scatter.rs), [rank.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-query/src/rank.rs) | **Partial** (BM25 only on the wire) |
-| Link-farm gaming | content-hash-anchored trust graph (PageRank-style, zero baseline) | [trust.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-query/src/trust.rs) | **Partial** (graph core only) |
-| Bribe "the top 15" | stake-weighted **sampling**, not top-N; unpredictable until seed reveal | [select.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-reputation/src/select.rs) | **Shipped** (selection), seed origin **not wired** |
-| Sybil capture | minimum stake to answer + PoW at identity + recurring PoSt cost | [staking.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-econ/src/staking.rs) | **Partial** (stake gating; PoW not implemented) |
-| Self-dealing inflation | settlement excludes self-consumption | [meter.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-econ/src/meter.rs) | **Partial** |
-| Fill a node's disk | `CapacityGuard` refuses writes when full | [capacity.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/capacity.rs) | **Shipped** |
-| Serve corrupt bytes from disk | CAS re-verifies the hash on every read | [cas.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/cas.rs) | **Shipped** |
+| Delete data, claim to store it | PoSt random challenge → Merkle opening → slash | [post.rs](../crates/argus-storage/src/post.rs), [proofs.rs](../crates/argus-storage/src/proofs.rs) | **Shipped** (detection) |
+| "Store once, claim 4 replicas" | PoRep per-replica tags + `detect_shared_tag` | [seal.rs](../crates/argus-storage/src/seal.rs) | **Shipped** (detection) |
+| Charge for bytes, serve junk | PoR hash check on the returned bytes | [proofs.rs](../crates/argus-storage/src/proofs.rs) | **Shipped** |
+| Feed a fake/forged index answer | Merkle proof per hit + min-agreement across hosters | [lib.rs](../crates/argus-query/src/lib.rs) | **Shipped** |
+| Manipulate ranking | client-side re-rank over proven features; hoster never sets the final score | [scatter.rs](../crates/argus-query/src/scatter.rs), [rank.rs](../crates/argus-query/src/rank.rs) | **Partial** (BM25 only on the wire) |
+| Link-farm gaming | content-hash-anchored trust graph (PageRank-style, zero baseline) | [trust.rs](../crates/argus-query/src/trust.rs) | **Partial** (graph core only) |
+| Bribe "the top 15" | stake-weighted **sampling**, not top-N; unpredictable until seed reveal | [select.rs](../crates/argus-reputation/src/select.rs) | **Shipped** (selection), seed origin **not wired** |
+| Sybil capture | minimum stake to answer + PoW at identity + recurring PoSt cost | [staking.rs](../crates/argus-econ/src/staking.rs) | **Partial** (stake gating; PoW not implemented) |
+| Self-dealing inflation | settlement excludes self-consumption | [meter.rs](../crates/argus-econ/src/meter.rs) | **Partial** |
+| Fill a node's disk | `CapacityGuard` refuses writes when full | [capacity.rs](../crates/argus-storage/src/capacity.rs) | **Shipped** |
+| Serve corrupt bytes from disk | CAS re-verifies the hash on every read | [cas.rs](../crates/argus-storage/src/cas.rs) | **Shipped** |
 
 > **The load-bearing caveat.** Detection is built; *enforcement is not fully wired*. Faults
 > (`PostFault`, query `Fault`) are produced but not yet fed to `StakeTable::slash` — that
@@ -98,16 +98,16 @@ hash/Merkle based), but authorship and identity are not yet authenticated.
 Every proof pairs with a penalty ("proof ⇒ penalty"). Faults currently *detectable*:
 
 - **PoSt** — a missing/forged opening, a nonce mismatch, silence, or a missed deadline
-  ([post.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/post.rs)).
+  ([post.rs](../crates/argus-storage/src/post.rs)).
   A forged proof, a deleted block, and a silent hoster each yield a `PostFault` (tested).
-- **PoR** — returned bytes whose hash ≠ the promised hash ([proofs.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/proofs.rs)).
+- **PoR** — returned bytes whose hash ≠ the promised hash ([proofs.rs](../crates/argus-storage/src/proofs.rs)).
 - **PoRep** — the same tag presented for two distinct replicas
-  ([seal.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/seal.rs))
+  ([seal.rs](../crates/argus-storage/src/seal.rs))
   — "one copy claimed as several" (tested).
 - **Query proofs** — a hit whose Merkle inclusion fails against the committed
-  `postings_root` ([lib.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-query/src/lib.rs)).
+  `postings_root` ([lib.rs](../crates/argus-query/src/lib.rs)).
 - **PoC** — crawler-fetch disagreement — **spec only**; the wire type exists
-  ([wire.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-core/src/wire.rs))
+  ([wire.rs](../crates/argus-core/src/wire.rs))
   but no verifier is implemented.
 
 All of these reduce to hash/Merkle checks — objectively checkable, so no human adjudication
@@ -120,14 +120,14 @@ is needed.
 - **Sampling, not top-N.** Committee selection is Efraimidis–Spirakis stake-weighted
   reservoir sampling, seeded by BLAKE3 — deterministic given a seed, unpredictable before
   it. There is no "the top 15" to bribe
-  ([select.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-reputation/src/select.rs)).
+  ([select.rs](../crates/argus-reputation/src/select.rs)).
 - **Recurring cost.** Spam must be *stored* (PoSt, every epoch) and *bandwidth*-paid
   (PoR), so it carries a recurring cost, not a one-time one.
 - **Content-anchored graph.** Trust edges point at **content hashes**, not URLs, and an
   unlinked page scores 0 — a two-page mutual-link farm cancels to zero
-  ([trust.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-query/src/trust.rs)).
+  ([trust.rs](../crates/argus-query/src/trust.rs)).
 - **Reputation is soft, proofs are hard.** A wrong score can mis-rank, but it can never let
-  a hoster lie past verification ([score.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-reputation/src/score.rs)).
+  a hoster lie past verification ([score.rs](../crates/argus-reputation/src/score.rs)).
 
 ---
 
@@ -146,7 +146,7 @@ is needed.
 | Fault enforcement (slashing) | **Not wired** — detection exists, execution does not |
 | Transport security | **Mock only** — libp2p is a stub |
 | DoS / abuse resistance | **Partial** — per-client fixed-window rate limiting on `argus-api` (`429` + `Retry-After`); no p2p-transport limits yet |
-| Operational visibility | **Present** — `GET /metrics` runtime counters (requests, rate-limited, searches, faults) + `argus doctor` wiring self-check ([metrics.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-api/src/metrics.rs)); `argus doctor` exits non-zero on a broken layer |
+| Operational visibility | **Present** — `GET /metrics` runtime counters (requests, rate-limited, searches, faults) + `argus doctor` wiring self-check ([metrics.rs](../crates/argus-api/src/metrics.rs)); `argus doctor` exits non-zero on a broken layer |
 
 **Bottom line:** the *verification* core is genuinely strong — data integrity and the
 storage proofs are real, tested, and reduce cheating to a falsifiable statement. The
@@ -163,15 +163,15 @@ Ordered roughly by security impact:
 1. **Signatures** — no concrete scheme; `Signer` trait unimplemented; wire signatures
    unverified (§4).
 2. **Slashing execution** — `StakeTable::slash` is never called from a detected fault; no
-   settlement loop ([staking.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-econ/src/staking.rs)).
+   settlement loop ([staking.rs](../crates/argus-econ/src/staking.rs)).
 3. **Epoch seed generation** — committee/challenge unpredictability needs an unpredictable
    seed; its origin is not implemented.
 4. **Real BFT consensus** — only quorum math; no propose/vote/commit rounds
-   ([lib.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-consensus/src/lib.rs)).
+   ([lib.rs](../crates/argus-consensus/src/lib.rs)).
 5. **libp2p transport** — `PeerNetwork` is a mock; the real backend returns `FeatureDisabled`.
 6. **PoC verifier** — proof-of-crawl is spec + wire type only.
 7. **DoS surface** — the `argus-api` HTTP surface is rate-limited per client
-   ([ratelimit.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-api/src/ratelimit.rs)),
+   ([ratelimit.rs](../crates/argus-api/src/ratelimit.rs)),
    but the p2p transport has no connection/bandwidth limits yet.
 8. **Query privacy** — queries are not yet blinded/oblivious.
 

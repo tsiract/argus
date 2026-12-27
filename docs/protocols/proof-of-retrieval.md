@@ -21,7 +21,7 @@ Receipt {
 }
 ```
 
-Verified by [`verify_retrieval`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/proofs.rs).
+Verified by [`verify_retrieval`](../../crates/argus-storage/src/proofs.rs).
 
 ## 2. Flow
 
@@ -39,8 +39,8 @@ consumer: confirm receipt
 
 The consumer's **confirmation** is the trigger: it has the bytes and the hash, so it can
 check delivery locally with one equation. The confirmation path lives in
-[`por`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/por.rs)
-([`RetrievalBook::confirm`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/por.rs)):
+[`por`](../../crates/argus-storage/src/por.rs)
+([`RetrievalBook::confirm`](../../crates/argus-storage/src/por.rs)):
 it verifies the bytes, rejects byte-inflation, drops self-dealing, catches replays, and
 settles the rest into a `Meter::RetrievalServed`.
 
@@ -54,8 +54,8 @@ is dropped ([economics.md](../economics.md) §5).
 ## 4. Reward & slashing
 
 - **Reward:** a settled `Meter::RetrievalServed` event credits the hoster the retrieval fee
-  (the consumer's [`RetrievalBook`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/por.rs)
-  emits it; [`MeterBook::record`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-econ/src/meter.rs)
+  (the consumer's [`RetrievalBook`](../../crates/argus-storage/src/por.rs)
+  emits it; [`MeterBook::record`](../../crates/argus-econ/src/meter.rs)
   converts it to a payout).
 - **Slash:** a receipt whose bytes fail the hash-check on the consumer side is a **provable
   fault** → slash. Double-issuing receipts for the same `query_id` is likewise a fault.

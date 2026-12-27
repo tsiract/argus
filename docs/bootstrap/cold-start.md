@@ -10,7 +10,7 @@ protocol runs in explicit, incentive-shaped **phases** whose parameters differ b
 
 ## 1. The phases
 
-From [`BootstrapPhase`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-core/src/config.rs):
+From [`BootstrapPhase`](../../crates/argus-core/src/config.rs):
 
 | Phase | Committee `k` | Quorum | Trust posture | Emissions |
 |---|---|---|---|---|
@@ -54,7 +54,7 @@ before demand arrives. As demand appears, the subsidy **tapers**, and real consu
 take over.
 
 Selection during Genesis still uses **stake-weighted sampling**
-([`select_committee`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-reputation/src/select.rs))
+([`select_committee`](../../crates/argus-reputation/src/select.rs))
 over the small candidate set, so even in the privileged phase, membership is *not* a fixed
 clique of the top-N.
 

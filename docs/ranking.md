@@ -10,7 +10,7 @@ makes two moves:
 
 ## 1. Scatter-gather
 
-[`argus-query`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-query/src/lib.rs):
+[`argus-query`](../crates/argus-query/src/lib.rs):
 
 ```
 query ──normalize──▶ terms ──ShardMap──▶ shards ──PeerDirectory──▶ hosters
@@ -26,22 +26,22 @@ query ──normalize──▶ terms ──ShardMap──▶ shards ──PeerDi
                  └─ re-rank locally
 ```
 
-[`ResponseAggregator`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-query/src/lib.rs)
+[`ResponseAggregator`](../crates/argus-query/src/lib.rs)
 enforces `min_agreement`: a hit no one corroborates is dropped, which kills the cheapest
 attack (a single lying hoster injecting a result).
 
 ## 2. Verification
 
 Every `Hit` carries a Merkle proof that its posting exists under the shard's committed
-root. [`verify_response`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-query/src/lib.rs)
+root. [`verify_response`](../crates/argus-query/src/lib.rs)
 checks it with the shared
-[`verify_inclusion`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-core/src/merkle.rs).
+[`verify_inclusion`](../crates/argus-core/src/merkle.rs).
 A hit whose proof fails is discarded **and** is evidence of a **provable fault** against
 the claiming hoster.
 
 ## 3. Scoring
 
-[`rank.rs`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-query/src/rank.rs):
+[`rank.rs`](../crates/argus-query/src/rank.rs):
 
 ```
 score(d, q) = w_bm25 · BM25(d, q) + w_trust · Trust(d) + w_quality · Quality(d)
@@ -59,7 +59,7 @@ order is irrelevant.
 
 Relevance alone rewards thin or broken pages that merely repeat the query. Argus adds a
 second, fully inspectable axis: **how well-engineered a page is**. The score lives in
-[`site.rs`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-query/src/site.rs)
+[`site.rs`](../crates/argus-query/src/site.rs)
 and has two halves:
 
 ```
@@ -112,7 +112,7 @@ authority for free. Argus changes the cost structure:
 - Trust contributions are damped by hoster **stake weight** and **reputation**, so a cheap
   Sybil farm cannot outweigh an honest, staked cluster.
 
-**The function.** Trust is computed by the [`trust`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-query/src/trust.rs)
+**The function.** Trust is computed by the [`trust`](../crates/argus-query/src/trust.rs)
 module as a damped authority iteration over the committed graph — a pure function of its edges:
 
 ```

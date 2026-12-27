@@ -18,7 +18,7 @@ Deep-dive references for the Argus protocol. Start with the
 ## Conventions
 
 - `ARGUS/1` refers to wire `PROTOCOL_VERSION = 1`
-  ([lib.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-core/src/lib.rs)).
+  ([lib.rs](../crates/argus-core/src/lib.rs)).
 - All hashes are **BLAKE3-256** unless stated otherwise.
 - `k` denotes committee size; defaults 3 / 7 / 15 by phase.
 - OBOL amounts are in **micro-OBOL** (`1 OBOL = 1_000_000 µOBOL`) unless prefixed with

@@ -28,25 +28,25 @@ SnapshotCommit {
 }
 ```
 
-Built by [`SnapshotBuilder`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-consensus/src/snapshot.rs),
+Built by [`SnapshotBuilder`](../crates/argus-consensus/src/snapshot.rs),
 which folds each shard's Merkle root into the epoch's `index_root`. A commit is final when
 the signatures reach **quorum** as computed by
-[`Committee::has_quorum`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-consensus/src/lib.rs).
+[`Committee::has_quorum`](../crates/argus-consensus/src/lib.rs).
 
 ## 3. Committee
 
-A [`Committee`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-consensus/src/lib.rs)
+A [`Committee`](../crates/argus-consensus/src/lib.rs)
 is the epoch-selected set of hosters (size `k = 3 / 7 / 15` by phase). Members are ordered
 by **descending stake** for deterministic leadership rotation. Membership itself is chosen
 by *stake-weighted sampling*, not by top-N score — see the white paper §9 and
-[`select_committee`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-reputation/src/select.rs).
+[`select_committee`](../crates/argus-reputation/src/select.rs).
 
 ## 4. Quorum and safety
 
 - **Quorum:** `⅔` of committee **stake** (not headcount), configurable via
   `quorum_fraction`.
 - **Safety:** with `f` Byzantine weight, safety holds while `f < ⅓`
-  ([`Committee::verify_commit`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-consensus/src/lib.rs)
+  ([`Committee::verify_commit`](../crates/argus-consensus/src/lib.rs)
   recomputes the signed weight).
 - **Liveness:** commits require `≥ ⅔` participating weight. Genesis runs `k=3`, so
   `2/3` of 3 = 2 signatures — the smallest workable quorum.

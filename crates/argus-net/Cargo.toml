@@ -13,12 +13,18 @@ hex.workspace = true
 serde.workspace = true
 ed25519-dalek.workspace = true
 libp2p = { workspace = true, optional = true }
+async-trait = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+futures = { workspace = true, optional = true }
 
 [features]
 default = []
-# Real transport (QUIC + gossipsub + Kademlia). Off by default to keep the
-# skeleton build fast; enable to pull in libp2p.
-libp2p = ["dep:libp2p"]
+# Real transport (QUIC + gossipsub + request/response + identify). Off by
+# default to keep the skeleton build fast; enable to pull in libp2p.
+libp2p = ["dep:libp2p", "dep:async-trait", "dep:tokio", "dep:futures"]
+# The in-process `MockNetwork` test double. Not production: enabled by
+# dev-dependencies of the crates whose tests drive `QueryRunner` over it.
+testing = []
 
 [lints]
 workspace = true

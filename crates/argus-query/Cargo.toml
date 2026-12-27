@@ -17,5 +17,10 @@ serde_json.workspace = true
 tokio.workspace = true
 futures.workspace = true
 
+[dev-dependencies]
+# `MockNetwork` is a test double, gated behind `argus-net/testing`; the
+# scatter-gather tests here drive `QueryRunner` over it.
+argus-net = { workspace = true, features = ["testing"] }
+
 [lints]
 workspace = true

@@ -61,13 +61,14 @@ NAS, or a Raspberry Pi can host — which is the point.
 3. **An earnings & health view.** Uptime, PoSt pass rate, and slashes in one place — because
    "why should I host?" is answered by a transparent number, and there is no UI for the money today.
 4. **One-command join.** A wizard that generates the key, stakes, and starts the node.
-5. **(Network, prerequisite)** Ship the transport and discovery: the wire is still
-   `MockNetwork`, and DNS seeds + DHT provider records are not implemented
-   ([diagrams.md §2](diagrams.md), [security.md §8](security.md)).
+5. **(Network, prerequisite)** Discovery is still missing: DNS seeds + DHT provider
+   records are not implemented (the QUIC transport itself now ships, behind the
+   `libp2p` feature) — ([diagrams.md §2](diagrams.md), [security.md §8](security.md)).
 
 ## The honest gate
 
-**None of the earning path is live until the wire ships.** Every multi-machine claim above is
-designed and unit-proven, but runs in-process today. The only fully-real, shippable product
-right now is the self-hosted `argus-api` (personal search, no earning). Treat this page as the
-*plan* for hosting, and [security.md](security.md) as the current state.
+**None of the earning path is live until the serving half ships.** The QUIC wire is real, but
+every multi-machine claim above is designed and unit-proven, not yet run between independent
+operators. The only fully-real, shippable product right now is the self-hosted `argus-api`
+(personal search, no earning). Treat this page as the *plan* for hosting, and
+[security.md](security.md) as the current state.

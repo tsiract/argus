@@ -51,6 +51,31 @@ struct Cli {
     /// Network maturity phase.
     #[arg(long, env = "ARGUS_PHASE")]
     phase: Option<String>,
+
+    /// Wire: multiaddrs to listen on, e.g. `/ip4/0.0.0.0/udp/4001/quic-v1`.
+    /// Repeatable. Needs a build with `--features libp2p`.
+    #[arg(long, env = "ARGUS_LISTEN")]
+    listen: Vec<String>,
+
+    /// Wire: peers to dial at boot, e.g. `/ip4/1.2.3.4/udp/4001/quic-v1/p2p/<id>`.
+    /// Repeatable; dialed after the genesis seeds. Needs `--features libp2p`.
+    #[arg(long, env = "ARGUS_DIAL")]
+    dial: Vec<String>,
+
+    /// Network name. `argus-mainnet` selects mainnet; any other name selects a
+    /// local network with that identity. Requires `--features libp2p`.
+    #[arg(long, env = "ARGUS_NETWORK")]
+    network: Option<String>,
+
+    /// Wire identity: a 32-byte Ed25519 seed as 64 hex chars. A random seed is
+    /// generated when omitted (fine for local runs; pass one for a stable key).
+    #[arg(long, env = "ARGUS_IDENTITY_SEED")]
+    identity_seed: Option<String>,
+
+    /// Wire: broadcast this payload (hex) on the snapshot topic after boot —
+    /// used by `scripts/devnet.sh` to prove an exchange. Needs `--features libp2p`.
+    #[arg(long, env = "ARGUS_ANNOUNCE")]
+    announce: Option<String>,
 }
 
 #[tokio::main]
@@ -72,14 +97,16 @@ async fn main() -> Result<()> {
     );
 
     demo_pipeline(config.effective_committee_size())?;
+    // The `MockNetwork` query demo is a test double: it only runs in a
+    // `--features testing` build. Production boots the real wire below.
+    #[cfg(feature = "testing")]
     demo_query(config.effective_committee_size()).await?;
 
-    // TODO(net): construct the transport (libp2p), join the DHT, dial seeds.
+    boot_network(&cli, &config).await?;
+
     // TODO(consensus): start the validator loop if the validator role is set.
     // TODO(host): spawn the request handlers for Query/Challenge/CrawledDoc.
     // TODO(api): if the query role is set, serve the API (see `argus-api`).
-
-    tracing::warn!("daemon loop not yet implemented — see plans/01-phase-foundation.md");
     Ok(())
 }
 
@@ -137,11 +164,15 @@ fn demo_pipeline(committee_size: usize) -> Result<()> {
     Ok(())
 }
 
-/// Runs the real query lifecycle — scatter → verify → re-rank — over the
+/// Runs the real query lifecycle — scatter → verify — re-rank — over the
 /// in-memory [`argus_net::MockNetwork`], including the two adversarial cases the
 /// protocol must survive: an invented document (its Merkle proof fails) and a
 /// relevance lie (out-voted by hoster corroboration). This makes Phase 04's
 /// network loop observable at boot instead of library-only.
+///
+/// Gated behind the `testing` feature: `MockNetwork` is a test double, so this
+/// demo is not part of the production boot path.
+#[cfg(feature = "testing")]
 async fn demo_query(committee_size: usize) -> Result<()> {
     use argus_core::crypto::{Hash, MerkleProof};
     use argus_core::ids::{DocId, NodeId, TermHash};
@@ -292,6 +323,140 @@ async fn demo_query(committee_size: usize) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Boot the real network transport.
+///
+/// With the `libp2p` feature this constructs a [`argus_net::Libp2pNetwork`] on
+/// the configured listens, subscribes to the snapshot topic, dials the `--dial`
+/// targets and the genesis seeds, optionally announces a snapshot commit, then
+/// keeps the process alive reporting inbound broadcasts. Without the feature the
+/// wire is compiled out and this says so.
+#[cfg(feature = "libp2p")]
+async fn boot_network(cli: &Cli, _config: &NodeConfig) -> Result<()> {
+    use std::time::Duration;
+
+    use argus_net::{GenesisSpec, Libp2pConfig, Libp2pNetwork, PeerNetwork};
+
+    /// The gossip topic snapshot commits travel on.
+    const SNAPSHOT_TOPIC: &str = "argus/snapshots";
+
+    let genesis = match cli.network.as_deref() {
+        None | Some("argus-mainnet") => GenesisSpec::mainnet(),
+        Some(name) => GenesisSpec::local(name),
+    };
+    let identity_seed = resolve_identity_seed(cli, &genesis.name)?;
+    let listen = if cli.listen.is_empty() {
+        vec!["/ip4/0.0.0.0/udp/4001/quic-v1".to_owned()]
+    } else {
+        cli.listen.clone()
+    };
+
+    let net = Libp2pNetwork::new(Libp2pConfig {
+        network_id: genesis.network_id,
+        identity_seed,
+        listen,
+    })
+    .await
+    .context("constructing the libp2p transport")?;
+
+    tracing::info!(
+        network = %genesis.name,
+        network_id = %genesis.network_id,
+        peer_id = %net.local_peer_id(),
+        node_id = %net.node_id(),
+        "wire up"
+    );
+
+    net.subscribe(SNAPSHOT_TOPIC)
+        .await
+        .context("subscribing to the snapshot topic")?;
+
+    // Report the dialable listen addresses once the listeners are bound.
+    for _ in 0..100 {
+        if !net.listen_addresses().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    for addr in net.listen_addresses() {
+        let dialable = format!("{addr}/p2p/{}", net.local_peer_id());
+        tracing::info!(address = %dialable, "wire listening");
+    }
+
+    // Dial explicit targets first, then whatever the genesis publishes as seeds.
+    let mut targets = cli.dial.clone();
+    targets.extend(genesis.all_seeds());
+    for target in targets {
+        match net.dial(&target).await {
+            Ok(peer) => tracing::info!(peer = %peer, %target, "wire dialed"),
+            Err(error) => tracing::warn!(%target, %error, "wire dial failed"),
+        }
+    }
+
+    // Announce a snapshot commit if one was supplied (devnet uses this).
+    if let Some(encoded) = &cli.announce {
+        let payload = hex::decode(encoded.trim()).context("--announce must be hex")?;
+        // Let subscription gossip reach the peers we just dialed before
+        // publishing, so a fresh 2-node devnet does not race mesh formation.
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        net.broadcast(SNAPSHOT_TOPIC, &payload)
+            .await
+            .context("announcing the snapshot commit")?;
+        tracing::info!(bytes = payload.len(), "wire announced");
+    }
+
+    tracing::info!("wire running — press Ctrl-C to stop");
+    let mut reported = 0;
+    loop {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => break,
+            () = tokio::time::sleep(Duration::from_millis(250)) => {
+                let received = net.received_broadcasts();
+                while reported < received.len() {
+                    let (topic, data) = &received[reported];
+                    tracing::info!(
+                        %topic,
+                        peer_count = net.peers().len(),
+                        payload = %hex::encode(data),
+                        "wire received"
+                    );
+                    reported += 1;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Wire disabled: this build has no transport. Say so and move on.
+#[cfg(not(feature = "libp2p"))]
+async fn boot_network(cli: &Cli, _config: &NodeConfig) -> Result<()> {
+    if cli.listen.is_empty() && cli.dial.is_empty() && cli.announce.is_none() {
+        tracing::warn!("wire disabled — build with `--features libp2p` to enable the transport");
+    } else {
+        tracing::warn!("wire flags ignored — build with `--features libp2p` to enable the wire");
+    }
+    Ok(())
+}
+
+/// Resolve the transport identity seed: the `--identity-seed` value if given,
+/// otherwise a non-persistent seed derived from the network, pid, and clock.
+///
+/// A stable identity is needed to be re-dialed, so production should pass
+/// `--identity-seed`; the derived default keeps a bare local run working.
+#[cfg(feature = "libp2p")]
+fn resolve_identity_seed(cli: &Cli, network: &str) -> Result<[u8; 32]> {
+    if let Some(encoded) = &cli.identity_seed {
+        let bytes = hex::decode(encoded.trim()).context("identity seed must be hex")?;
+        return bytes
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("identity seed must be exactly 32 bytes"));
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    Ok(argus_core::Hash::of(format!("{network}:{}:{nanos}", std::process::id()).as_bytes()).0)
 }
 
 /// Resolve the effective configuration by layering, lowest precedence first:

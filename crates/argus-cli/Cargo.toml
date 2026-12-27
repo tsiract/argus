@@ -11,6 +11,12 @@ repository.workspace = true
 name = "argus"
 path = "src/main.rs"
 
+[features]
+default = []
+# Enables `doctor`'s network check to exercise the real QUIC transport instead
+# of reporting it as compiled out.
+libp2p = ["argus-net/libp2p"]
+
 [dependencies]
 argus-core.workspace = true
 argus-econ.workspace = true

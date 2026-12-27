@@ -11,16 +11,30 @@ repository.workspace = true
 name = "argus-node"
 path = "src/main.rs"
 
+[features]
+default = []
+# The real QUIC/gossipsub transport. Off by default to keep the skeleton build
+# dependency-light; enable to run a node that actually speaks the wire.
+libp2p = ["argus-net/libp2p"]
+# Test-only helpers (the `MockNetwork` demo). Not production.
+testing = ["argus-net/testing", "dep:argus-query"]
+
+# The pinning test asserts the frozen `argus-query` constants, so the crate is a
+# dev-dependency as well as the (feature-gated) production dependency above.
+[dev-dependencies]
+argus-query.workspace = true
+
 [dependencies]
 argus-core.workspace = true
 argus-net.workspace = true
 argus-storage.workspace = true
 argus-index.workspace = true
-argus-query.workspace = true
+argus-query = { workspace = true, optional = true }
 argus-consensus.workspace = true
 argus-econ.workspace = true
 argus-reputation.workspace = true
 serde_json.workspace = true
+hex.workspace = true
 clap.workspace = true
 tokio.workspace = true
 tracing.workspace = true

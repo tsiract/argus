@@ -92,8 +92,8 @@ flowchart LR
 
     trait["trait PeerNetwork<br/>dial · request · broadcast · peers"]
 
-    mock["MockNetwork — SHIPPED<br/>in-process, no sockets<br/>used by argus-node boot, argus-cli, tests"]
-    real["Libp2pNetwork — STUB<br/>QUIC + gossipsub + Kademlia<br/>returns FeatureDisabled"]
+    mock["MockNetwork — test-only<br/>in-process, no sockets<br/>used by tests + the `testing` demo"]
+    real["Libp2pNetwork — SHIPPED<br/>QUIC + gossipsub + identify<br/>behind the `libp2p` feature"]
 
     q --> trait
     p --> trait
@@ -102,10 +102,11 @@ flowchart LR
 ```
 
 **Read this before believing anything is broken.** The *protocol* (scatter-gather, proofs,
-settlement, committee) is fully real and tested. Only the **wire** is mocked: `MockNetwork`
-delivers the exact same `Query` / `QueryResponse` / `Challenge` / `CrawledDoc` /
-`SnapshotCommit` bytes an in-process call can pass, so the entire multi-node flow runs —
-just on one box. Swapping in `libp2p` replaces *how bytes move*, not *what they mean*.
+settlement, committee) is fully real and tested. The **wire** is real too: `Libp2pNetwork`
+(behind the `libp2p` feature) carries the exact same `Query` / `QueryResponse` / `Challenge` /
+`CrawledDoc` / `SnapshotCommit` bytes over QUIC, and `MockNetwork` — a test-only, in-process
+`PeerNetwork` — delivers those same bytes for tests, so the whole multi-node flow runs
+without sockets. The transport replaces *how bytes move*, not *what they mean*.
 
 ---
 
@@ -209,7 +210,7 @@ This is *proven*, not asserted, by the test suite in
 | `score_liar_cannot_change_order` | a false score is out-voted; the honest order holds |
 | `slow_hosters_run_concurrently_not_serially` | scatter fans out concurrently, not serially |
 | `early_cutoff_stops_after_enough_replies` | an optional cutoff can stop early |
-| `argus-node demo_query` | the same flow, including a forged responder, runs at daemon boot |
+| `argus-node demo_query` (a `--features testing` build) | the same flow, including a forged responder, runs at daemon boot |
 
 `DelayNetwork` in the tests is a *third* `PeerNetwork` implementation — proof that the trait
 seam really is transport-agnostic, not just `MockNetwork`-shaped.
@@ -363,19 +364,20 @@ flowchart LR
         s1["protocol logic<br/>scatter-gather · proofs · settlement"]
         s2["identity + handshake<br/>Ed25519 · network gate · anti-replay"]
         s3["storage · index · econ · consensus"]
-        s4["MockNetwork<br/>in-process wire"]
+        s4["Libp2pNetwork wire<br/>QUIC + gossipsub + identify"]
         s5["argus-api<br/>self-hosted personal engine"]
     end
     subgraph designed["DESIGNED — not wired yet"]
-        d1["libp2p transport<br/>QUIC + gossipsub + Kademlia"]
-        d2["network loop in argus-node<br/>dial seeds, serve, validate"]
+        d1["node request handlers<br/>Query · Challenge · CrawledDoc"]
+        d2["live node loop in argus-node<br/>serve · validate · settle"]
         d3["DNS seeds + live DHT"]
     end
 ```
 
-The honest one-liner: **the network protocol is done; the wire is not.** Closing the gap means
-implementing `Libp2pNetwork` for real and constructing it in the daemon — see the status notes
-in [plans/00-roadmap.md](../plans/00-roadmap.md) and the transport seam in
+The honest one-liner: **the network protocol is done, and the wire now ships** — `Libp2pNetwork`
+is real (QUIC) and the daemon constructs it at boot. What remains is the *serving* half:
+per-request `Query` / `Challenge` / `CrawledDoc` handlers and live DHT discovery — see the
+status notes in [plans/00-roadmap.md](../plans/00-roadmap.md) and the transport seam in
 [architecture.md §2](architecture.md).
 
 ## See also

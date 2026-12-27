@@ -79,19 +79,17 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
 
 ## Current work
 
-- Module: **none — all seven phases complete.** Phases 01–07 are done (Phase 07 closed at
-  slices 1–7: rate limiting, cross-node determinism, fuzzing, observability, local devnet,
-  frozen parameters, audit-readiness).
-- Task: none in flight — last finished was a **post-audit gap closure on Phase 03**: `/crawl`
-  now expands the frontier (bounded, host-scoped breadth-first link-following with
-  `depth`/`max_pages`/`same_host`), and outbound links are fragment-canonicalized so
-  `page#section` is no longer indexed as a second, duplicate document. This refines the
-  shipped crawler rather than adding a tracked task, so the tally stays `72 / 72`.
+- Module: **post-v1 P1 — ship the wire (libp2p) — done.** The in-repo v1 arc (phases 01–07)
+  is unchanged at `72 / 72`; post-v1 work is tracked separately and does not move that tally.
+- Task: none in flight — last finished was **P1**: `argus-net`'s real `Libp2pNetwork`
+  (QUIC + `request-response` + `gossipsub` + `identify`) carrying the signed, network-gated
+  handshake; wired into `argus-node` / `argus-cli`; `MockNetwork` demoted to a test double;
+  `scripts/devnet.sh` upgraded to a two-process real-QUIC test that asserts a `SnapshotCommit`
+  exchange.
 - State: idle
-- Next action: **work the post-v1 plan** —
-  [08-post-v1-priorities.md](08-post-v1-priorities.md). The in-repo v1 arc is done
-  (`72 / 72`); the outstanding steps are the auditor's sign-off (out-of-band) plus the
-  post-v1 priorities below.
+- Next action: **post-v1 P2 — discovery** (Kademlia provider records keyed by `ShardId`, plus
+  DNS seed resolution), per [08-post-v1-priorities.md](08-post-v1-priorities.md). The in-repo
+  v1 arc is done (`72 / 72`); the auditor's sign-off remains out-of-band.
 
 ### Audit gaps — status
 
@@ -103,11 +101,13 @@ The post-audit review surfaced four gaps; none is a missing module task:
 - **(ii) No crawler stealth / Cloudflare evasion — by design.** The project's answer to
   anti-bot defences is economic and cryptographic (many egress peers + PoC verification of
   fetched bytes), not HTTP/TLS fingerprint impersonation.
-- **(iii) The network transport is still `MockNetwork` — out-of-band.** Swapping in libp2p is
-  the M6 public-testnet launch step the maintainers drive.
+- **(iii) The network transport's serving half is still in-process — in progress.** The QUIC
+  wire (`Libp2pNetwork`) now ships; the daemon's per-request Query/Challenge/`CrawledDoc`
+  handlers and live discovery are the M6 public-testnet launch step the maintainers drive
+  ([plans/08-post-v1-priorities.md](08-post-v1-priorities.md), P1).
 - **(iv) `argus-node --api-bind` is a forward-looking field.** Today the HTTP API/UI is served
   by the `argus-api` binary ([docs/requirements.md §Networking](../docs/requirements.md));
-  the daemon's own query-role server lands with the transport.
+  the daemon's own query-role server lands with those request handlers.
 
 ## Definition of done (project)
 

@@ -65,6 +65,12 @@ use crate::signer::{ED25519_KEY_BYTES, ED25519_SIGNATURE_BYTES, Ed25519Signer, E
 /// speaking different versions fail the handshake, just as a BT client would.
 pub const HANDSHAKE_MAGIC: &[u8] = b"argus/1";
 
+/// Wire length of an encoded [`Handshake`]:
+/// `network_id ‖ public_key ‖ nonce ‖ transport_binding ‖ signature`
+/// (`32 + 32 + 32 + 32 + 64`). Fixed-size, so the transport frames it without
+/// a length prefix and there is nothing to mis-parse.
+pub const HANDSHAKE_BYTES: usize = 32 + ED25519_KEY_BYTES + 32 + 32 + ED25519_SIGNATURE_BYTES;
+
 /// Domain-separation prefix for the signed digest, so a handshake signature can
 /// never be replayed as (or mistaken for) any other Argus signature.
 const HANDSHAKE_DOMAIN: &[u8] = b"argus-handshake-v1";
@@ -175,6 +181,64 @@ impl Handshake {
         }
         Ok(())
     }
+
+    /// Encode to the fixed-size wire form ([`HANDSHAKE_BYTES`] bytes).
+    ///
+    /// Every field is fixed-width, so the layout is a straight concatenation
+    /// with no length prefix or variable-length ambiguity.
+    #[must_use]
+    pub fn to_bytes(&self) -> [u8; HANDSHAKE_BYTES] {
+        let mut out = [0u8; HANDSHAKE_BYTES];
+        let mut at = 0;
+        out[at..at + 32].copy_from_slice(&self.network_id.0.0);
+        at += 32;
+        out[at..at + ED25519_KEY_BYTES].copy_from_slice(&self.public_key);
+        at += ED25519_KEY_BYTES;
+        out[at..at + 32].copy_from_slice(&self.nonce);
+        at += 32;
+        out[at..at + 32].copy_from_slice(&self.transport_binding);
+        at += 32;
+        out[at..at + ED25519_SIGNATURE_BYTES].copy_from_slice(&self.signature);
+        out
+    }
+
+    /// Decode a handshake from its wire form.
+    ///
+    /// # Errors
+    /// [`ArgusError::Handshake`] if the slice is not exactly
+    /// [`HANDSHAKE_BYTES`] long. Decoding proves nothing on its own — the
+    /// caller must still [`verify`](Handshake::verify) the result.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() != HANDSHAKE_BYTES {
+            return Err(ArgusError::Handshake(format!(
+                "handshake length {} != {HANDSHAKE_BYTES}",
+                bytes.len()
+            )));
+        }
+        let mut at = 0;
+        let mut take = |n: usize| {
+            let slice = &bytes[at..at + n];
+            at += n;
+            slice
+        };
+        let mut network = [0u8; 32];
+        network.copy_from_slice(take(32));
+        let mut public_key = [0u8; ED25519_KEY_BYTES];
+        public_key.copy_from_slice(take(ED25519_KEY_BYTES));
+        let mut nonce = [0u8; 32];
+        nonce.copy_from_slice(take(32));
+        let mut transport_binding = [0u8; 32];
+        transport_binding.copy_from_slice(take(32));
+        let mut signature = [0u8; ED25519_SIGNATURE_BYTES];
+        signature.copy_from_slice(take(ED25519_SIGNATURE_BYTES));
+        Ok(Self {
+            network_id: NetworkId(Hash(network)),
+            public_key,
+            nonce,
+            transport_binding,
+            signature,
+        })
+    }
 }
 
 /// The canonical signed message: `domain ‖ network_id ‖ public_key ‖ nonce ‖ transport_binding`.
@@ -284,6 +348,29 @@ mod tests {
         h.nonce = [0xEE; 32];
         assert!(matches!(
             h.verify(net, BINDING),
+            Err(ArgusError::Handshake(_))
+        ));
+    }
+
+    #[test]
+    fn wire_form_round_trips_and_still_verifies() {
+        let net = GenesisSpec::mainnet().network_id;
+        let h = Handshake::create(&signer(10), net, [8; 32], BINDING);
+        let bytes = h.to_bytes();
+        assert_eq!(bytes.len(), HANDSHAKE_BYTES);
+        let decoded = Handshake::from_bytes(&bytes).expect("valid length");
+        assert_eq!(decoded, h);
+        assert!(decoded.verify(net, BINDING).is_ok());
+    }
+
+    #[test]
+    fn a_wrong_length_wire_form_is_rejected() {
+        assert!(matches!(
+            Handshake::from_bytes(&[0u8; HANDSHAKE_BYTES - 1]),
+            Err(ArgusError::Handshake(_))
+        ));
+        assert!(matches!(
+            Handshake::from_bytes(&[]),
             Err(ArgusError::Handshake(_))
         ));
     }

@@ -4,10 +4,12 @@
 //! of the network behind a trait ([`PeerNetwork`]) so the rest of Argus never
 //! depends on a specific transport.
 //!
-//! Two implementations are envisioned:
-//! - [`MockNetwork`] — in-process, for tests and single-box simulation.
-//! - a libp2p backend (feature `libp2p`) — QUIC transport, gossipsub for
-//!   snapshot/announcement broadcast, and Kademlia for peer discovery.
+//! Two implementations exist:
+//! - [`libp2p_transport::Libp2pNetwork`] (feature `libp2p`) — the real wire:
+//!   QUIC transport, `request-response` for the handshake and payloads, and
+//!   gossipsub for snapshot/announcement broadcast.
+//! - [`MockNetwork`] (feature `testing`) — an in-process test double for tests
+//!   and single-box simulation. It is not production.
 //!
 //! What travels over the wire (the [`argus_core::wire`] types):
 //! `Query`/`QueryResponse` (scatter-gather search), `Challenge`/`ChallengeResponse`
@@ -15,10 +17,9 @@
 //!
 //! Bootstrapping starts in [`genesis`]: a node pins a [`genesis::NetworkId`]
 //! and a [`genesis::GenesisSpec`] (seeds + DNS seeds + the first snapshot), then
-//! [`discovery::DiscoveryService`] dials outward and grows the peer set.
-
-use std::collections::BTreeMap;
-use std::sync::Mutex;
+//! [`discovery::DiscoveryService`] dials outward and grows the peer set. The
+//! real transport carries the same [`handshake::Handshake`] on every connection,
+//! so the network-id gate is enforced before any payload is trusted.
 
 use argus_core::Result;
 use argus_core::ids::NodeId;
@@ -28,9 +29,14 @@ pub mod genesis;
 pub mod handshake;
 pub mod signer;
 
+#[cfg(feature = "libp2p")]
+pub mod libp2p_transport;
+
 pub use discovery::{DiscoveryConfig, DiscoveryService, PeerDirectory};
 pub use genesis::{GenesisSpec, NetworkId};
-pub use handshake::{HANDSHAKE_MAGIC, Handshake};
+pub use handshake::{HANDSHAKE_BYTES, HANDSHAKE_MAGIC, Handshake};
+#[cfg(feature = "libp2p")]
+pub use libp2p_transport::{Libp2pConfig, Libp2pNetwork};
 pub use signer::{ED25519_KEY_BYTES, ED25519_SIGNATURE_BYTES, Ed25519Signer, Ed25519Verifier};
 
 /// A request/response + broadcast network abstraction.
@@ -56,14 +62,17 @@ pub trait PeerNetwork: Send + Sync {
 ///
 /// It records every broadcast per topic and lets tests install canned request
 /// handlers keyed by peer, so query/scatter-gather logic can be exercised
-/// without a real socket.
+/// without a real socket. Gated behind the `testing` feature (or `cfg(test)`):
+/// it is a test double, never production.
+#[cfg(any(test, feature = "testing"))]
 #[derive(Default)]
 pub struct MockNetwork {
-    peers: Mutex<Vec<NodeId>>,
-    topics: Mutex<BTreeMap<String, Vec<Vec<u8>>>>,
-    handlers: Mutex<BTreeMap<NodeId, Vec<u8>>>,
+    peers: std::sync::Mutex<Vec<NodeId>>,
+    topics: std::sync::Mutex<std::collections::BTreeMap<String, Vec<Vec<u8>>>>,
+    handlers: std::sync::Mutex<std::collections::BTreeMap<NodeId, Vec<u8>>>,
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl MockNetwork {
     /// Create an empty mock network.
     #[must_use]
@@ -92,6 +101,7 @@ impl MockNetwork {
     }
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl PeerNetwork for MockNetwork {
     async fn dial(&self, _multiaddr: &str) -> Result<NodeId> {
         Ok(NodeId(argus_core::Hash::of(_multiaddr.as_bytes())))
@@ -118,41 +128,5 @@ impl PeerNetwork for MockNetwork {
 
     fn peers(&self) -> Vec<NodeId> {
         self.peers.lock().expect("peers lock").clone()
-    }
-}
-
-// Placeholder for the real libp2p-backed transport.
-//
-// Enable the `libp2p` feature and flesh this out: build a `libp2p::Swarm` with a
-// QUIC transport, `gossipsub`, and `kad`, then map the [`PeerNetwork`] methods
-// onto swarm commands. Kept as a thin stub so the default workspace build stays
-// fast and dependency-light.
-#[cfg(feature = "libp2p")]
-pub mod libp2p_transport {
-    //! Real QUIC + gossipsub + Kademlia transport (implementation pending).
-    //!
-    //! The concrete libp2p building blocks are pinned here so the dependency is
-    //! exercised and the integration surface is fixed before the swarm wiring
-    //! lands (see `plans/02-phase-storage.md`).
-
-    use libp2p::PeerId;
-
-    /// Wrapper around a libp2p swarm implementing [`super::PeerNetwork`].
-    #[derive(Debug, Default)]
-    pub struct Libp2pNetwork {
-        /// This node's libp2p identity, assigned when the swarm is built.
-        pub peer_id: Option<PeerId>,
-    }
-
-    impl Libp2pNetwork {
-        /// Construct a new libp2p-backed network (not yet implemented).
-        ///
-        /// # Errors
-        /// Always returns [`argus_core::ArgusError::FeatureDisabled`] for now.
-        pub fn new() -> argus_core::Result<Self> {
-            Err(argus_core::ArgusError::FeatureDisabled(
-                "libp2p transport implementation pending",
-            ))
-        }
     }
 }

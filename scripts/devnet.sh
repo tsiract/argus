@@ -1,31 +1,40 @@
 #!/usr/bin/env bash
-# Argus local devnet — spin N nodes sharing one genesis, then query across them.
+# Argus devnet — two real `argus-node` processes over QUIC.
 #
-#   scripts/devnet.sh [N]     # N nodes (default 3), ports 8081..8081+N-1
-#   make devnet               # the same, via the Makefile
+#   scripts/devnet.sh          # two nodes; asserts a SnapshotCommit round-trips
+#   make devnet                # the same, via the Makefile
 #
-# Every node is an `argus-api` server launched with the same `--network`, so all
-# of them derive the *same* NetworkId — "shared genesis" made literal, and
-# visible on each node's /health and /metrics. The script waits for every node to
-# report healthy, indexes one small corpus into each (standing in for the
-# peer-to-peer index gossip that lands with the transport), then runs one
-# scripted query across the whole devnet and asserts that every node agrees on
-# both the network identity and the top hit. Nodes are torn down on exit —
-# success, failure, or signal.
+# Node A listens; node B dials A (which runs the signed handshake and the
+# network-id gate), then broadcasts a SnapshotCommit on the `argus/snapshots`
+# gossip topic. The script waits for A to *receive* that exact payload and fails
+# if it does not — so a green run is proof that two independent processes
+# authenticated each other and exchanged a commit over the real wire. Both nodes
+# are torn down on exit — success, failure, or signal.
 set -euo pipefail
 
-N="${1:-3}"
 NETWORK="${ARGUS_NETWORK:-argus-devnet}"
-BASE_PORT="${ARGUS_DEVNET_PORT:-8081}"
-BIN="${ARGUS_DEVNET_BIN:-target/debug/argus-api}"
+PORT_A="${ARGUS_DEVNET_PORT_A:-41001}"
+PORT_B="${ARGUS_DEVNET_PORT_B:-41002}"
 LOG_DIR="${TMPDIR:-/tmp}"
+LOG_A="$LOG_DIR/argus-devnet-a.log"
+LOG_B="$LOG_DIR/argus-devnet-b.log"
+
+# The commit the two nodes must exchange. Its bytes travel as the gossip payload.
+COMMIT="${ARGUS_DEVNET_COMMIT:-argus-devnet-commit}"
+COMMIT_HEX=$(printf '%s' "$COMMIT" | od -An -tx1 | tr -d ' \n')
 
 cd "$(dirname "$0")/.."
 
-if [[ ! -x "$BIN" ]]; then
-  echo "building argus-api …"
-  cargo build -p argus-api
-fi
+# `tracing` styles the field name and `=` with ANSI escapes even when the log is
+# a file, so the assertions below match plain text after stripping them.
+strip_ansi() { sed $'s/\x1b\\[[0-9;]*m//g'; }
+
+echo "building argus-node (--features libp2p) …"
+cargo build -p argus-node --features libp2p
+BIN="${ARGUS_DEVNET_BIN:-target/debug/argus-node}"
+
+: >"$LOG_A"
+: >"$LOG_B"
 
 pids=()
 cleanup() {
@@ -36,98 +45,65 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# Extract a string / number field from a flat JSON document (no jq dependency).
-json_str() {
-  printf '%s' "$1" | grep -o "\"$2\":\"[^\"]*\"" | head -n1 | sed 's/^.*:"//; s/"$//' || true
-}
-json_num() {
-  printf '%s' "$1" | grep -o "\"$2\":[0-9]*" | head -n1 | sed 's/^.*://' || true
-}
+# --- node A: the listener --------------------------------------------------
 
-# --- launch ----------------------------------------------------------------
+"$BIN" --network "$NETWORK" --listen "/ip4/127.0.0.1/udp/$PORT_A/quic-v1" \
+  >"$LOG_A" 2>&1 &
+pids+=("$!")
 
-ports=()
-for ((i = 0; i < N; i++)); do
-  port=$((BASE_PORT + i))
-  ports+=("$port")
-  "$BIN" --bind "127.0.0.1:$port" --network "$NETWORK" \
-    >"$LOG_DIR/argus-devnet-$port.log" 2>&1 &
-  pids+=("$!")
+# Wait for A to report a dialable address (`… /p2p/<peerid>`).
+A_ADDR=""
+for _ in $(seq 1 100); do
+  A_ADDR=$(strip_ansi <"$LOG_A" | grep -o 'wire listening address=[^ ]*' | head -n1 | sed 's/^wire listening address=//' || true)
+  [[ -n "$A_ADDR" ]] && break
+  sleep 0.1
 done
+if [[ -z "$A_ADDR" ]]; then
+  echo "node A never reported a listen address — see $LOG_A" >&2
+  exit 1
+fi
+A_NET=$(strip_ansi <"$LOG_A" | grep -o 'network_id=[^ ]*' | head -n1 | sed 's/^network_id=//' || true)
+echo "node A listening at $A_ADDR (network $A_NET)"
 
-echo "devnet: $N node(s) on ports ${ports[*]} · network '$NETWORK'"
+# --- node B: dials A and announces the commit ------------------------------
 
-# --- wait for health -------------------------------------------------------
+"$BIN" --network "$NETWORK" --listen "/ip4/127.0.0.1/udp/$PORT_B/quic-v1" \
+  --dial "$A_ADDR" --announce "$COMMIT_HEX" \
+  >"$LOG_B" 2>&1 &
+pids+=("$!")
 
-for port in "${ports[@]}"; do
-  up=0
-  for _ in $(seq 1 50); do
-    if curl -sf "http://127.0.0.1:$port/health" >/dev/null 2>&1; then
-      up=1
-      break
-    fi
-    sleep 0.2
-  done
-  if [[ "$up" -ne 1 ]]; then
-    echo "node on port $port failed to start — see $LOG_DIR/argus-devnet-$port.log" >&2
-    exit 1
+# Wait for B to have dialed (handshake) A.
+for _ in $(seq 1 100); do
+  strip_ansi <"$LOG_B" | grep -q 'wire dialed' && break
+  sleep 0.1
+done
+if ! strip_ansi <"$LOG_B" | grep -q 'wire dialed'; then
+  echo "node B failed to dial A — see $LOG_B" >&2
+  exit 1
+fi
+echo "node B dialed A and announced commit ($COMMIT / $COMMIT_HEX)"
+
+# --- assert A received the commit ------------------------------------------
+
+received=0
+for _ in $(seq 1 100); do
+  if strip_ansi <"$LOG_A" | grep -q "payload=$COMMIT_HEX"; then
+    received=1
+    break
   fi
-done
-
-# --- seed one corpus into every node --------------------------------------
-# Single-quoted attributes keep the HTML free of double quotes, so it embeds in
-# the JSON request body without escaping. (The parser reads both quote styles.)
-
-seed_page() {
-  local port="$1" url="$2" html="$3"
-  curl -sf -X POST "http://127.0.0.1:$port/index" \
-    -H 'Content-Type: application/json' \
-    --data-binary "{\"url\":\"$url\",\"html\":\"$html\"}" >/dev/null
-}
-
-PAGE_RUST="<html lang='en'><head><title>Rust for search</title><meta name='description' content='Why Rust fits a decentralized search engine.'><link rel='canonical' href='https://argus.example/rust'></head><body><h1>Rust for search</h1><p>rust rust memory safety concurrency search engine index</p></body></html>"
-PAGE_GO="<html lang='en'><head><title>Go for search</title><meta name='description' content='Go for networked services.'></head><body><h1>Go for search</h1><p>go goroutines channels search service backend</p></body></html>"
-
-for port in "${ports[@]}"; do
-  seed_page "$port" "https://argus.example/rust" "$PAGE_RUST"
-  seed_page "$port" "https://argus.example/go" "$PAGE_GO"
-done
-
-# --- one scripted query across the devnet ---------------------------------
-
-QUERY="${ARGUS_DEVNET_QUERY:-rust}"
-echo "querying '$QUERY' across all nodes …"
-printf '  %-8s %-7s %-22s %-5s %s\n' "node" "port" "network_id" "hits" "top hit"
-
-expected_net=""
-expected_top=""
-fail=0
-idx=0
-for port in "${ports[@]}"; do
-  idx=$((idx + 1))
-  health=$(curl -sf "http://127.0.0.1:$port/health")
-  result=$(curl -sf "http://127.0.0.1:$port/search?q=$QUERY&limit=3")
-
-  net_id=$(json_str "$health" network_id)
-  hits=$(json_num "$result" count)
-  top=$(json_str "$result" url) # first hit's url
-
-  printf '  %-8s %-7s %-22s %-5s %s\n' "node-$idx" "$port" "$net_id" "${hits:-0}" "${top:-<none>}"
-
-  if [[ -z "$expected_net" ]]; then
-    expected_net="$net_id"
-    expected_top="$top"
-  else
-    [[ "$net_id" == "$expected_net" ]] || { echo "FAIL: node-$idx network_id $net_id ≠ $expected_net" >&2; fail=1; }
-    [[ "$top" == "$expected_top" ]] || { echo "FAIL: node-$idx top hit $top ≠ $expected_top" >&2; fail=1; }
-  fi
-  [[ -n "$top" ]] || { echo "FAIL: node-$idx returned no hits for '$QUERY'" >&2; fail=1; }
+  sleep 0.1
 done
 
 echo
-if [[ "$fail" -eq 0 ]]; then
-  echo "devnet OK — $N node(s) share genesis $expected_net and agree on the top hit $expected_top"
-else
-  echo "devnet FAILED" >&2
+if [[ "$received" -eq 1 ]]; then
+  B_NET=$(strip_ansi <"$LOG_B" | grep -o 'network_id=[^ ]*' | head -n1 | sed 's/^network_id=//' || true)
+  if [[ "$A_NET" == "$B_NET" ]]; then
+    echo "devnet OK — two nodes on network $A_NET exchanged the commit '$COMMIT' over QUIC"
+    exit 0
+  fi
+  echo "devnet FAILED — network id mismatch: A=$A_NET B=$B_NET" >&2
   exit 1
 fi
+
+echo "devnet FAILED — node A never received the commit (see $LOG_A, $LOG_B)" >&2
+exit 1

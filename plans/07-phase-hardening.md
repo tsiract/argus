@@ -54,7 +54,9 @@ audit's own sign-off is the out-of-band step outside this repo.
   same `argus_net::NetworkId`, surfaced on `/health` and `/metrics`;
   `scripts/devnet.sh` waits for health, seeds one corpus into every node, queries
   the term across the whole devnet, and asserts every node agrees on the network
-  id and the top hit.
+  id and the top hit. *(The post-v1 P1 slice later replaced that script with a
+  two-process real-QUIC test that asserts a `SnapshotCommit` exchange —
+  [08-post-v1-priorities.md](08-post-v1-priorities.md).)*
 - [x] **Frozen parameters:** the white paper's §15 table is now the authoritative,
   *complete* v1 set and the code matches it. Named constants were added where the
   paper specified a value the code only had inline or at call sites

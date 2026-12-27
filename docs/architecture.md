@@ -73,10 +73,11 @@ pub trait PeerNetwork {
 }
 ```
 
+- [`Libp2pNetwork`](../crates/argus-net/src/libp2p_transport.rs)
+  is the real wire — QUIC + gossipsub + identify — behind the opt-in `libp2p` feature
+  (**off by default** to keep the default build light).
 - [`MockNetwork`](../crates/argus-net/src/lib.rs)
-  is in-process and used by tests.
-- The libp2p backend (QUIC + gossipsub + Kademlia) is behind the opt-in `libp2p` feature —
-  **off by default** to keep the default build fast.
+  is the in-process test double, gated behind `testing` (and the crate's own tests).
 - [`PeerDirectory`](../crates/argus-net/src/discovery.rs)
   maps `ShardId → peers` so a query node knows whom to ask.
 

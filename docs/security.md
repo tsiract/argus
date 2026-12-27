@@ -75,7 +75,8 @@ Each row is an attacker goal and the mechanism that answers it, with how far it 
 > `StakeTable::slash` on each — seizing the node's **whole stake** — and folds the result
 > into the epoch's `settlement_root` (tested: `faults_slash_the_full_stake_and_show_in_the_root`).
 > What is *not* wired is the **live node loop** that detects faults over a real wire and calls
-> `settle`; today everything runs over the in-process `MockNetwork` (§8).
+> `settle`; the transport itself is real (QUIC), but the daemon's per-request serving half is
+> not yet, so adversarial *network timing* is still exercised in-process (§8).
 
 ---
 
@@ -159,8 +160,9 @@ adjudication is needed.
 storage proofs are real, tested, and reduce cheating to a falsifiable statement — and the
 *identity* and *enforcement* layers are now substantially real too: Ed25519 identities, the
 signed handshake, the registration PoW ticket, and stake slashing all ship and are tested.
-The frontier has moved to the **network**: the real transport, the live fault-detection loop,
-commit-payload signature verification, and the BFT round protocol are the outstanding pieces.
+The frontier has moved to the **network**: the live fault-detection loop,
+commit-payload signature verification, and the BFT round protocol are the outstanding pieces
+(the QUIC transport itself now ships).
 Treat Argus today as a **verifiable-storage research prototype with a real crypto core**, not
 yet a hardened network.
 
@@ -177,12 +179,13 @@ Ordered roughly by security impact:
 2. **Live fault-detection loop** — slashing *execution* ships and is tested
    ([`EpochLoop::settle`](../crates/argus-consensus/src/epoch.rs) seizes the whole stake of a
    provably faulty node), but no running node yet detects faults over the wire and calls it —
-   that waits on the transport (item 5).
+   that waits on the serving half (item 5).
 3. **Epoch seed generation** — committee/challenge unpredictability needs an unpredictable
    seed; its origin is not implemented.
 4. **Real BFT consensus** — only quorum math; no propose/vote/commit rounds
    ([lib.rs](../crates/argus-consensus/src/lib.rs)).
-5. **libp2p transport** — `PeerNetwork` is a mock; the real backend returns `FeatureDisabled`.
+5. **libp2p transport's serving half** — the QUIC wire ships (`Libp2pNetwork`); the daemon's
+   per-request Query/Challenge/`CrawledDoc` handlers and live discovery are not wired.
 6. **Cross-crawler PoC resolver** — PoC *signature* admission is shipped
    ([poc.rs](../crates/argus-crawler/src/poc.rs)); the two-crawler disagreement / challenge
    window is spec only.
@@ -251,7 +254,7 @@ now including the signed handshake, the registration PoW ticket, and stake slash
 - Gate: `make lint && make test` — every adversarial, fuzz, determinism, and pin test runs here.
 - Fuzz harness: `argus-core/tests/fuzz.rs`, `argus-econ/tests/fuzz.rs` (deterministic; no nightly).
 - Frozen-parameter pin: `cargo test -p argus-node --test frozen_params` (code ↔ white-paper §15).
-- Devnet agreement: `make devnet` (N nodes on one genesis; asserts the shared network id + top hit).
+- Devnet agreement: `make devnet` (two `argus-node` processes over QUIC; asserts the shared network id + a commit exchange).
 
 **Requested deliverables.** A findings report with severity, a reproducible proof-of-concept per
 finding, and a statement of which in-scope invariant was broken. Report privately first (§10).

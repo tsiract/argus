@@ -1,0 +1,858 @@
+//! The real libp2p transport — the wire Argus actually runs on.
+//!
+//! This is the production [`PeerNetwork`]; [`crate::MockNetwork`] is its
+//! in-process stand-in for tests. It speaks **QUIC** (TLS 1.3 built in) and
+//! stacks four libp2p behaviours on top:
+//!
+//! - `handshake` — a `request-response` protocol carrying the signed
+//!   [`Handshake`] preamble. It is the *same-network* gate: two peers whose
+//!   [`NetworkId`] differs refuse each other before a byte of payload is
+//!   trusted (see [`crate::handshake`]).
+//! - `wire` — a `request-response` protocol for opaque application payloads
+//!   (the [`argus_core::wire`] types encode to bytes and ride here).
+//! - `gossip` — **gossipsub**, for snapshot/announcement broadcast by topic.
+//! - `identify` — libp2p's own `identify` protocol, which yields a peer's
+//!   listen addrs and advertised protocols as soon as a connection forms.
+//!
+//! # Identity: two ids, deterministically linked
+//!
+//! A node has a libp2p [`PeerId`] (the transport identity QUIC authenticates)
+//! and an Argus [`NodeId`] (BLAKE3 of the Ed25519 public key). Both are derived
+//! from the same 32-byte seed, so they are linked — but a `PeerId` is a hash of
+//! the *libp2p-encoded* key and a `NodeId` is a hash of the *raw* key, so one
+//! cannot be computed from the other. The handshake closes that gap: it carries
+//! the signer's public key, so a peer learns the other's `NodeId` and binds it
+//! to the connection's `PeerId`.
+//!
+//! # Why the handshake binds to the connection
+//!
+//! `Handshake::transport_binding` is set to a hash of the ordered pair of
+//! libp2p `PeerId`s on the connection, which *both* ends can compute from what
+//! they already know. A captured handshake therefore cannot be replayed onto a
+//! different connection: the binding would not match, and
+//! [`Handshake::verify`] rejects it.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, StreamExt};
+use libp2p::gossipsub::{self, IdentTopic, MessageAuthenticity};
+use libp2p::identity::Keypair;
+use libp2p::request_response::{self, ProtocolSupport};
+use libp2p::swarm::{NetworkBehaviour, SwarmEvent};
+use libp2p::{Multiaddr, PeerId, StreamProtocol, Swarm};
+use tokio::sync::{mpsc, oneshot};
+
+use argus_core::crypto::{Hash, Signer as _};
+use argus_core::ids::NodeId;
+use argus_core::{ArgusError, Result};
+
+use crate::PeerNetwork;
+use crate::discovery::{DiscoveryConfig, DiscoveryService};
+use crate::genesis::NetworkId;
+use crate::handshake::Handshake;
+use crate::signer::Ed25519Signer;
+
+/// `request-response` protocol for the signed [`Handshake`] preamble.
+const HANDSHAKE_PROTOCOL: StreamProtocol = StreamProtocol::new("/argus/handshake/1");
+/// `request-response` protocol for opaque application payloads.
+const WIRE_PROTOCOL: StreamProtocol = StreamProtocol::new("/argus/wire/1");
+/// Protocol version string advertised over libp2p `identify`.
+const IDENTIFY_PROTOCOL: &str = "/argus/1";
+/// Agent version advertised over libp2p `identify`.
+const AGENT_VERSION: &str = concat!("argus-node/", env!("CARGO_PKG_VERSION"));
+/// Domain separation for the connection binding hash.
+const BINDING_DOMAIN: &[u8] = b"argus-conn-binding-v1";
+/// Upper bound on a single framed message (guards against a hostile length).
+const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
+/// How long a connection may idle with no streams open before it is closed.
+const IDLE_CONNECTION_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A broadcast received over gossipsub: the topic and the raw payload.
+type Broadcast = (String, Vec<u8>);
+
+/// A trivial length-prefixed codec shared by both `request-response` protocols.
+///
+/// The framing is a 4-byte big-endian length followed by that many body bytes.
+/// Both protocols carry opaque `Vec<u8>`: the *protocol* decides the meaning
+/// (a handshake vs. an application request), the codec only decides the shape.
+#[derive(Clone, Copy, Default)]
+struct FramedCodec;
+
+#[async_trait]
+impl request_response::Codec for FramedCodec {
+    type Protocol = StreamProtocol;
+    type Request = Vec<u8>;
+    type Response = Vec<u8>;
+
+    async fn read_request<T>(
+        &mut self,
+        _protocol: &Self::Protocol,
+        io: &mut T,
+    ) -> std::io::Result<Vec<u8>>
+    where
+        T: AsyncRead + Unpin + Send,
+    {
+        read_frame(io).await
+    }
+
+    async fn read_response<T>(
+        &mut self,
+        _protocol: &Self::Protocol,
+        io: &mut T,
+    ) -> std::io::Result<Vec<u8>>
+    where
+        T: AsyncRead + Unpin + Send,
+    {
+        read_frame(io).await
+    }
+
+    async fn write_request<T>(
+        &mut self,
+        _protocol: &Self::Protocol,
+        io: &mut T,
+        req: Vec<u8>,
+    ) -> std::io::Result<()>
+    where
+        T: AsyncWrite + Unpin + Send,
+    {
+        write_frame(io, &req).await
+    }
+
+    async fn write_response<T>(
+        &mut self,
+        _protocol: &Self::Protocol,
+        io: &mut T,
+        res: Vec<u8>,
+    ) -> std::io::Result<()>
+    where
+        T: AsyncWrite + Unpin + Send,
+    {
+        write_frame(io, &res).await
+    }
+}
+
+/// Read one length-prefixed frame, rejecting an implausible length.
+async fn read_frame<T: AsyncRead + Unpin + Send>(io: &mut T) -> std::io::Result<Vec<u8>> {
+    let mut len_bytes = [0u8; 4];
+    io.read_exact(&mut len_bytes).await?;
+    let len = u32::from_be_bytes(len_bytes) as usize;
+    if len > MAX_FRAME_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "frame exceeds the maximum size",
+        ));
+    }
+    let mut body = vec![0u8; len];
+    io.read_exact(&mut body).await?;
+    Ok(body)
+}
+
+/// Write one length-prefixed frame.
+async fn write_frame<T: AsyncWrite + Unpin + Send>(io: &mut T, body: &[u8]) -> std::io::Result<()> {
+    let len = u32::try_from(body.len())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "frame exceeds u32"))?;
+    io.write_all(&len.to_be_bytes()).await?;
+    io.write_all(body).await?;
+    io.flush().await?;
+    Ok(())
+}
+
+/// The combined behaviour: handshake + wire `request-response`, gossipsub, and
+/// identify. `#[derive(NetworkBehaviour)]` generates the `ToSwarm` event enum
+/// (`BehaviourEvent`) whose variants mirror these fields.
+#[derive(NetworkBehaviour)]
+struct Behaviour {
+    handshake: request_response::Behaviour<FramedCodec>,
+    wire: request_response::Behaviour<FramedCodec>,
+    gossip: gossipsub::Behaviour,
+    identify: libp2p::identify::Behaviour,
+}
+
+impl Behaviour {
+    /// Build the behaviour, deriving the gossipsub identity from `key`.
+    fn new(key: &Keypair) -> std::result::Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let handshake = request_response::Behaviour::new(
+            [(HANDSHAKE_PROTOCOL, ProtocolSupport::Full)],
+            request_response::Config::default(),
+        );
+        let wire = request_response::Behaviour::new(
+            [(WIRE_PROTOCOL, ProtocolSupport::Full)],
+            request_response::Config::default(),
+        );
+        // Small, fast mesh: a 2-node devnet still forms a mesh within a test,
+        // and `flood_publish` delivers to subscribers even before the mesh
+        // stabilises, so a broadcast is never silently dropped on first contact.
+        let gossip_config = gossipsub::ConfigBuilder::default()
+            .heartbeat_interval(Duration::from_millis(200))
+            .flood_publish(true)
+            .build()?;
+        let gossip =
+            gossipsub::Behaviour::new(MessageAuthenticity::Signed(key.clone()), gossip_config)?;
+        let identify = libp2p::identify::Behaviour::new(
+            libp2p::identify::Config::new(IDENTIFY_PROTOCOL.to_owned(), key.public())
+                .with_agent_version(AGENT_VERSION.to_owned()),
+        );
+        Ok(Self {
+            handshake,
+            wire,
+            gossip,
+            identify,
+        })
+    }
+}
+
+/// Configuration for a [`Libp2pNetwork`].
+#[derive(Clone, Debug)]
+pub struct Libp2pConfig {
+    /// The Argus network to join. Peers proving a different [`NetworkId`] are
+    /// dropped before any payload is trusted.
+    pub network_id: NetworkId,
+    /// 32-byte Ed25519 seed: the node's Argus identity, and the source of its
+    /// libp2p identity, so [`NodeId`] and [`PeerId`] are deterministically
+    /// linked without either being computable from the other.
+    pub identity_seed: [u8; 32],
+    /// Multiaddrs to listen on (e.g. `/ip4/0.0.0.0/udp/4001/quic-v1`).
+    pub listen: Vec<String>,
+}
+
+/// A live libp2p-backed [`PeerNetwork`].
+///
+/// The wrapper is a handle: the actual [`Swarm`] runs on a background task,
+/// driven by commands sent over a channel and by inbound swarm events. Shared
+/// maps (peer directory, listen addrs, received broadcasts) are behind a
+/// [`Mutex`] so the synchronous [`PeerNetwork::peers`] accessor can read them.
+pub struct Libp2pNetwork {
+    commands: mpsc::UnboundedSender<Command>,
+    local_peer_id: PeerId,
+    node_id: NodeId,
+    node_to_peer: Arc<Mutex<HashMap<NodeId, PeerId>>>,
+    listen_addrs: Arc<Mutex<Vec<String>>>,
+    received: Arc<Mutex<Vec<Broadcast>>>,
+}
+
+impl Libp2pNetwork {
+    /// Build the transport, start listening, and spawn its driver task.
+    ///
+    /// Returns immediately once the swarm is constructed; connections form
+    /// asynchronously as seeds are dialed and inbound peers arrive.
+    ///
+    /// # Errors
+    /// [`ArgusError::Invariant`] if the identity seed is not a valid Ed25519
+    /// key, [`ArgusError::Codec`] for a malformed listen multiaddr, or
+    /// [`ArgusError::Io`] / [`ArgusError::NotReady`] if the transport fails to
+    /// initialise.
+    pub async fn new(config: Libp2pConfig) -> Result<Self> {
+        let keypair = Keypair::ed25519_from_bytes(config.identity_seed)
+            .map_err(|_| ArgusError::Invariant("invalid ed25519 identity seed"))?;
+        let local_peer_id = keypair.public().to_peer_id();
+        let signer = Ed25519Signer::from_seed(&config.identity_seed);
+        let node_id = signer.node_id();
+
+        let mut swarm = libp2p::SwarmBuilder::with_existing_identity(keypair)
+            .with_tokio()
+            .with_quic()
+            .with_dns()?
+            .with_behaviour(Behaviour::new)
+            .map_err(|e| ArgusError::NotReady(format!("libp2p behaviour: {e}")))?
+            .with_swarm_config(|cfg| cfg.with_idle_connection_timeout(IDLE_CONNECTION_TIMEOUT))
+            .build();
+
+        for addr in &config.listen {
+            let multiaddr: Multiaddr = addr
+                .parse()
+                .map_err(|e| ArgusError::Codec(format!("bad listen addr {addr}: {e}")))?;
+            swarm.listen_on(multiaddr).map_err(|e| {
+                ArgusError::Io(std::io::Error::other(format!("listen on {addr}: {e}")))
+            })?;
+        }
+
+        let (commands, incoming) = mpsc::unbounded_channel();
+        let node_to_peer = Arc::new(Mutex::new(HashMap::new()));
+        let listen_addrs = Arc::new(Mutex::new(Vec::new()));
+        let received = Arc::new(Mutex::new(Vec::new()));
+
+        let task = Driver {
+            swarm,
+            network_id: config.network_id,
+            discovery: DiscoveryService::new(DiscoveryConfig {
+                network_id: config.network_id,
+                ..DiscoveryConfig::default()
+            }),
+            signer,
+            node_to_peer: Arc::clone(&node_to_peer),
+            peer_to_node: HashMap::new(),
+            pending_dials: HashMap::new(),
+            pending_handshakes: HashMap::new(),
+            pending_requests: HashMap::new(),
+            listen_addrs: Arc::clone(&listen_addrs),
+            received: Arc::clone(&received),
+            nonce_counter: AtomicU64::new(0),
+        };
+        tokio::spawn(task.run(incoming));
+
+        Ok(Self {
+            commands,
+            local_peer_id,
+            node_id,
+            node_to_peer,
+            listen_addrs,
+            received,
+        })
+    }
+
+    /// This node's libp2p transport identity.
+    #[must_use]
+    pub fn local_peer_id(&self) -> PeerId {
+        self.local_peer_id
+    }
+
+    /// This node's Argus identity (BLAKE3 of its Ed25519 public key).
+    #[must_use]
+    pub fn node_id(&self) -> NodeId {
+        self.node_id
+    }
+
+    /// The addresses this node is currently listening on, as strings.
+    #[must_use]
+    pub fn listen_addresses(&self) -> Vec<String> {
+        self.listen_addrs
+            .lock()
+            .map(|addrs| addrs.clone())
+            .unwrap_or_default()
+    }
+
+    /// Every broadcast topic/payload received so far, in arrival order.
+    ///
+    /// A transport has no application callback for gossip yet, so received
+    /// broadcasts are buffered here for the caller (and for tests/devnet) to
+    /// inspect.
+    #[must_use]
+    pub fn received_broadcasts(&self) -> Vec<(String, Vec<u8>)> {
+        self.received
+            .lock()
+            .map(|msgs| msgs.clone())
+            .unwrap_or_default()
+    }
+
+    /// Subscribe to a gossip `topic` so future broadcasts on it are delivered
+    /// into [`received_broadcasts`](Self::received_broadcasts).
+    ///
+    /// # Errors
+    /// [`ArgusError::NotReady`] if the driver task has stopped.
+    pub async fn subscribe(&self, topic: &str) -> Result<()> {
+        let (reply, response) = oneshot::channel();
+        self.commands
+            .send(Command::Subscribe {
+                topic: topic.to_owned(),
+                reply,
+            })
+            .map_err(|_| ArgusError::NotReady("libp2p driver task has stopped".to_owned()))?;
+        response
+            .await
+            .map_err(|_| ArgusError::NotReady("libp2p driver dropped the subscribe".to_owned()))?
+    }
+}
+
+impl PeerNetwork for Libp2pNetwork {
+    async fn dial(&self, multiaddr: &str) -> Result<NodeId> {
+        let (reply, response) = oneshot::channel();
+        self.commands
+            .send(Command::Dial {
+                addr: multiaddr.to_owned(),
+                reply,
+            })
+            .map_err(|_| ArgusError::NotReady("libp2p driver task has stopped".to_owned()))?;
+        response
+            .await
+            .map_err(|_| ArgusError::NotReady("libp2p driver dropped the dial".to_owned()))?
+    }
+
+    async fn request(&self, peer: NodeId, request: &[u8]) -> Result<Vec<u8>> {
+        let (reply, response) = oneshot::channel();
+        self.commands
+            .send(Command::Request {
+                peer,
+                payload: request.to_vec(),
+                reply,
+            })
+            .map_err(|_| ArgusError::NotReady("libp2p driver task has stopped".to_owned()))?;
+        response
+            .await
+            .map_err(|_| ArgusError::NotReady("libp2p driver dropped the request".to_owned()))?
+    }
+
+    async fn broadcast(&self, topic: &str, message: &[u8]) -> Result<()> {
+        let (reply, response) = oneshot::channel();
+        self.commands
+            .send(Command::Broadcast {
+                topic: topic.to_owned(),
+                payload: message.to_vec(),
+                reply,
+            })
+            .map_err(|_| ArgusError::NotReady("libp2p driver task has stopped".to_owned()))?;
+        response
+            .await
+            .map_err(|_| ArgusError::NotReady("libp2p driver dropped the broadcast".to_owned()))?
+    }
+
+    fn peers(&self) -> Vec<NodeId> {
+        self.node_to_peer
+            .lock()
+            .map(|map| map.keys().copied().collect())
+            .unwrap_or_default()
+    }
+}
+
+/// A request to the driver task from the [`Libp2pNetwork`] handle.
+enum Command {
+    /// Dial a `/p2p/<peerid>` multiaddr and complete the handshake.
+    Dial {
+        addr: String,
+        reply: oneshot::Sender<Result<NodeId>>,
+    },
+    /// Send an opaque payload and await the peer's reply.
+    Request {
+        peer: NodeId,
+        payload: Vec<u8>,
+        reply: oneshot::Sender<Result<Vec<u8>>>,
+    },
+    /// Publish an opaque payload on a gossip topic.
+    Broadcast {
+        topic: String,
+        payload: Vec<u8>,
+        reply: oneshot::Sender<Result<()>>,
+    },
+    /// Subscribe to a gossip topic so its broadcasts are delivered.
+    Subscribe {
+        topic: String,
+        reply: oneshot::Sender<Result<()>>,
+    },
+}
+
+/// The background task owning the [`Swarm`].
+struct Driver {
+    swarm: Swarm<Behaviour>,
+    network_id: NetworkId,
+    discovery: DiscoveryService,
+    signer: Ed25519Signer,
+    node_to_peer: Arc<Mutex<HashMap<NodeId, PeerId>>>,
+    peer_to_node: HashMap<PeerId, NodeId>,
+    pending_dials: HashMap<PeerId, oneshot::Sender<Result<NodeId>>>,
+    pending_handshakes: HashMap<request_response::OutboundRequestId, PeerId>,
+    pending_requests:
+        HashMap<request_response::OutboundRequestId, oneshot::Sender<Result<Vec<u8>>>>,
+    listen_addrs: Arc<Mutex<Vec<String>>>,
+    received: Arc<Mutex<Vec<Broadcast>>>,
+    nonce_counter: AtomicU64,
+}
+
+impl Driver {
+    /// Drive commands and swarm events until the handle is dropped.
+    async fn run(mut self, mut commands: mpsc::UnboundedReceiver<Command>) {
+        loop {
+            tokio::select! {
+                command = commands.recv() => match command {
+                    Some(command) => self.handle_command(command),
+                    None => break,
+                },
+                event = self.swarm.select_next_some() => self.handle_event(event),
+            }
+        }
+    }
+
+    fn handle_command(&mut self, command: Command) {
+        match command {
+            Command::Dial { addr, reply } => self.start_dial(&addr, reply),
+            Command::Request {
+                peer,
+                payload,
+                reply,
+            } => self.start_request(peer, payload, reply),
+            Command::Broadcast {
+                topic,
+                payload,
+                reply,
+            } => {
+                let outcome = self.publish(&topic, &payload);
+                let _ = reply.send(outcome);
+            }
+            Command::Subscribe { topic, reply } => {
+                let outcome = self
+                    .swarm
+                    .behaviour_mut()
+                    .gossip
+                    .subscribe(&IdentTopic::new(topic));
+                let _ = reply.send(
+                    outcome
+                        .map(|_| ())
+                        .map_err(|e| ArgusError::NotReady(format!("gossip subscribe: {e}"))),
+                );
+            }
+        }
+    }
+
+    fn start_dial(&mut self, addr: &str, reply: oneshot::Sender<Result<NodeId>>) {
+        let Ok(multiaddr) = addr.parse::<Multiaddr>() else {
+            let _ = reply.send(Err(ArgusError::Codec(format!("invalid multiaddr: {addr}"))));
+            return;
+        };
+        let Some(peer) = peer_id_of(&multiaddr) else {
+            let _ = reply.send(Err(ArgusError::Codec(format!(
+                "dial address needs a /p2p/<peerid> suffix: {addr}"
+            ))));
+            return;
+        };
+        // Already authenticated? Answer from the directory.
+        if let Some(node) = self.peer_to_node.get(&peer).copied() {
+            let _ = reply.send(Ok(node));
+            return;
+        }
+        if let Err(error) = self.swarm.dial(multiaddr) {
+            let _ = reply.send(Err(ArgusError::NotReady(format!("dial {addr}: {error}"))));
+            return;
+        }
+        // If the peer is already connected, no `ConnectionEstablished` will
+        // arrive, so start the handshake now; otherwise it begins on connect.
+        if self.swarm.is_connected(&peer) {
+            self.begin_handshake(peer);
+        }
+        self.pending_dials.insert(peer, reply);
+    }
+
+    fn start_request(
+        &mut self,
+        peer: NodeId,
+        payload: Vec<u8>,
+        reply: oneshot::Sender<Result<Vec<u8>>>,
+    ) {
+        let peer_id = self
+            .node_to_peer
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&peer).copied());
+        let Some(peer_id) = peer_id else {
+            let _ = reply.send(Err(ArgusError::UnknownPeer(peer)));
+            return;
+        };
+        let request_id = self
+            .swarm
+            .behaviour_mut()
+            .wire
+            .send_request(&peer_id, payload);
+        self.pending_requests.insert(request_id, reply);
+    }
+
+    fn publish(&mut self, topic: &str, payload: &[u8]) -> Result<()> {
+        let topic = IdentTopic::new(topic);
+        let _ = self.swarm.behaviour_mut().gossip.subscribe(&topic);
+        self.swarm
+            .behaviour_mut()
+            .gossip
+            .publish(topic, payload.to_vec())
+            .map(|_| ())
+            .map_err(|e| ArgusError::NotReady(format!("gossip publish: {e}")))
+    }
+
+    /// Send our signed handshake to `peer` as the first `request-response`
+    /// exchange on the handshake protocol.
+    fn begin_handshake(&mut self, peer: PeerId) {
+        let bytes = self.our_handshake(peer);
+        let request_id = self
+            .swarm
+            .behaviour_mut()
+            .handshake
+            .send_request(&peer, bytes);
+        self.pending_handshakes.insert(request_id, peer);
+    }
+
+    /// Build our handshake for a connection to `peer`, bound to that connection.
+    fn our_handshake(&self, peer: PeerId) -> Vec<u8> {
+        let local = *self.swarm.local_peer_id();
+        let binding = connection_binding(&local, &peer);
+        let nonce = self.fresh_nonce(&local, &peer);
+        Handshake::create(&self.signer, self.network_id, nonce, binding)
+            .to_bytes()
+            .to_vec()
+    }
+
+    /// Verify a peer's handshake against the network we expect and this
+    /// connection; on success, record the `PeerId` ↔ `NodeId` binding.
+    fn verify_peer_handshake(&mut self, peer: PeerId, bytes: &[u8]) -> Result<NodeId> {
+        let handshake = Handshake::from_bytes(bytes)?;
+        // The swarm gate first: a peer on a different network never gets its
+        // signature checked, let alone a single byte of payload (`verify_handshake`).
+        self.discovery.verify_handshake(handshake.network_id)?;
+        let local = *self.swarm.local_peer_id();
+        handshake.verify(self.network_id, connection_binding(&local, &peer))?;
+        let node = handshake.node_id();
+        self.discovery.connect(node);
+        self.peer_to_node.insert(peer, node);
+        if let Ok(mut map) = self.node_to_peer.lock() {
+            map.insert(node, peer);
+        }
+        Ok(node)
+    }
+
+    fn fresh_nonce(&self, local: &PeerId, remote: &PeerId) -> [u8; 32] {
+        let counter = self.nonce_counter.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let mut buf = Vec::with_capacity(8 + 8 + 32 + 32);
+        buf.extend_from_slice(&nanos.to_le_bytes());
+        buf.extend_from_slice(&counter.to_le_bytes());
+        buf.extend_from_slice(&local.to_bytes());
+        buf.extend_from_slice(&remote.to_bytes());
+        Hash::of(&buf).0
+    }
+
+    fn handle_event(&mut self, event: SwarmEvent<BehaviourEvent>) {
+        match event {
+            SwarmEvent::NewListenAddr { address, .. } => {
+                let addr = address.to_string();
+                if let Ok(mut addrs) = self.listen_addrs.lock() {
+                    if !addrs.contains(&addr) {
+                        addrs.push(addr);
+                    }
+                }
+            }
+            SwarmEvent::ConnectionEstablished { peer_id, .. } => self.begin_handshake(peer_id),
+            SwarmEvent::ConnectionClosed { peer_id, .. } => {
+                if let Some(node) = self.peer_to_node.remove(&peer_id) {
+                    if let Ok(mut map) = self.node_to_peer.lock() {
+                        map.remove(&node);
+                    }
+                }
+                if let Some(reply) = self.pending_dials.remove(&peer_id) {
+                    let _ = reply.send(Err(ArgusError::NotReady(format!(
+                        "connection to {peer_id} closed before the handshake completed"
+                    ))));
+                }
+            }
+            SwarmEvent::Behaviour(BehaviourEvent::Handshake(event)) => match event {
+                request_response::Event::Message { peer, message } => {
+                    self.on_handshake_message(peer, message);
+                }
+                request_response::Event::OutboundFailure { peer, .. } => {
+                    if let Some(reply) = self.pending_dials.remove(&peer) {
+                        let _ = reply.send(Err(ArgusError::NotReady(format!(
+                            "handshake to {peer} failed"
+                        ))));
+                    }
+                }
+                _ => {}
+            },
+            SwarmEvent::Behaviour(BehaviourEvent::Wire(event)) => match event {
+                request_response::Event::Message { peer, message } => {
+                    self.on_wire_message(peer, message);
+                }
+                request_response::Event::OutboundFailure {
+                    request_id, error, ..
+                } => {
+                    if let Some(reply) = self.pending_requests.remove(&request_id) {
+                        let _ = reply.send(Err(ArgusError::NotReady(format!(
+                            "request failed: {error}"
+                        ))));
+                    }
+                }
+                _ => {}
+            },
+            SwarmEvent::Behaviour(BehaviourEvent::Gossip(gossipsub::Event::Message {
+                message,
+                ..
+            })) => {
+                if let Ok(mut sink) = self.received.lock() {
+                    sink.push((message.topic.to_string(), message.data));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn on_handshake_message(
+        &mut self,
+        peer: PeerId,
+        message: request_response::Message<Vec<u8>, Vec<u8>>,
+    ) {
+        match message {
+            request_response::Message::Request {
+                request, channel, ..
+            } => {
+                // A peer dialed us: verify, then answer with our own preamble.
+                if self.verify_peer_handshake(peer, &request).is_ok() {
+                    let response = self.our_handshake(peer);
+                    let _ = self
+                        .swarm
+                        .behaviour_mut()
+                        .handshake
+                        .send_response(channel, response);
+                } else {
+                    let _ = self.swarm.disconnect_peer_id(peer);
+                }
+            }
+            request_response::Message::Response { response, .. } => {
+                // A peer answered our preamble.
+                if self.verify_peer_handshake(peer, &response).is_ok() {
+                    if let Some(node) = self.peer_to_node.get(&peer).copied() {
+                        if let Some(reply) = self.pending_dials.remove(&peer) {
+                            let _ = reply.send(Ok(node));
+                        }
+                    }
+                } else {
+                    let _ = self.swarm.disconnect_peer_id(peer);
+                    if let Some(reply) = self.pending_dials.remove(&peer) {
+                        let _ = reply.send(Err(ArgusError::Handshake(
+                            "peer handshake failed verification".to_owned(),
+                        )));
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_wire_message(
+        &mut self,
+        _peer: PeerId,
+        message: request_response::Message<Vec<u8>, Vec<u8>>,
+    ) {
+        match message {
+            // No application responder is wired yet; acknowledge with an empty
+            // frame so the requester's `request` future resolves.
+            request_response::Message::Request { channel, .. } => {
+                let _ = self
+                    .swarm
+                    .behaviour_mut()
+                    .wire
+                    .send_response(channel, Vec::new());
+            }
+            request_response::Message::Response {
+                request_id,
+                response,
+            } => {
+                if let Some(reply) = self.pending_requests.remove(&request_id) {
+                    let _ = reply.send(Ok(response));
+                }
+            }
+        }
+    }
+}
+
+/// Extract the `/p2p/<peerid>` component of a multiaddr, if present.
+fn peer_id_of(addr: &Multiaddr) -> Option<PeerId> {
+    addr.iter().find_map(|protocol| match protocol {
+        libp2p::multiaddr::Protocol::P2p(peer) => Some(peer),
+        _ => None,
+    })
+}
+
+/// A binding both ends of a connection compute identically: the hash of the
+/// ordered pair of the two libp2p `PeerId`s.
+fn connection_binding(local: &PeerId, remote: &PeerId) -> [u8; 32] {
+    let (mut a, mut b) = (local.to_bytes(), remote.to_bytes());
+    if a > b {
+        std::mem::swap(&mut a, &mut b);
+    }
+    let mut buf = Vec::with_capacity(BINDING_DOMAIN.len() + a.len() + b.len());
+    buf.extend_from_slice(BINDING_DOMAIN);
+    buf.extend_from_slice(&a);
+    buf.extend_from_slice(&b);
+    Hash::of(&buf).0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::genesis::GenesisSpec;
+
+    fn config(seed: u8) -> Libp2pConfig {
+        Libp2pConfig {
+            network_id: GenesisSpec::local("devnet").network_id,
+            identity_seed: [seed; 32],
+            listen: vec!["/ip4/127.0.0.1/udp/0/quic-v1".to_owned()],
+        }
+    }
+
+    /// Poll until the node reports a listen address, or give up.
+    async fn wait_for_listen(net: &Libp2pNetwork) -> String {
+        for _ in 0..200 {
+            if let Some(addr) = net.listen_addresses().into_iter().next() {
+                return addr;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("node never reported a listen address");
+    }
+
+    /// Poll until `net` has received `payload` on `topic`, or give up.
+    async fn wait_for_broadcast(net: &Libp2pNetwork, topic: &str, payload: &[u8]) -> bool {
+        for _ in 0..100 {
+            if net
+                .received_broadcasts()
+                .iter()
+                .any(|(t, data)| t == topic && data.as_slice() == payload)
+            {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn two_nodes_handshake_and_exchange_over_quic() {
+        let alice = Libp2pNetwork::new(config(1)).await.expect("alice");
+        let bob = Libp2pNetwork::new(config(2)).await.expect("bob");
+
+        let bob_addr = wait_for_listen(&bob).await;
+        let dial_addr = format!("{bob_addr}/p2p/{}", bob.local_peer_id());
+
+        // dial authenticates: we learn bob's *Argus* NodeId from the handshake.
+        let learned = alice.dial(&dial_addr).await.expect("dial bob");
+        assert_eq!(learned, bob.node_id());
+        assert!(alice.peers().contains(&learned));
+
+        // request/response round-trips on the wire protocol.
+        let reply = alice.request(learned, b"ping").await.expect("request");
+        assert!(reply.is_empty());
+
+        // gossipsub: bob subscribes, alice broadcasts, bob receives it.
+        let topic = "argus/snapshots";
+        bob.subscribe(topic).await.expect("bob subscribes");
+        alice.subscribe(topic).await.expect("alice subscribes");
+        // Give the mesh a moment to form on both ends before publishing.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        alice.broadcast(topic, b"commit").await.expect("broadcast");
+        assert!(
+            wait_for_broadcast(&bob, topic, b"commit").await,
+            "bob never received the broadcast"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_foreign_network_is_rejected_during_the_handshake() {
+        let alice = Libp2pNetwork::new(Libp2pConfig {
+            network_id: GenesisSpec::local("net-a").network_id,
+            identity_seed: [3; 32],
+            listen: vec!["/ip4/127.0.0.1/udp/0/quic-v1".to_owned()],
+        })
+        .await
+        .expect("alice");
+        let bob = Libp2pNetwork::new(Libp2pConfig {
+            network_id: GenesisSpec::local("net-b").network_id,
+            identity_seed: [4; 32],
+            listen: vec!["/ip4/127.0.0.1/udp/0/quic-v1".to_owned()],
+        })
+        .await
+        .expect("bob");
+
+        let bob_addr = wait_for_listen(&bob).await;
+        let dial_addr = format!("{bob_addr}/p2p/{}", bob.local_peer_id());
+
+        // The handshake gate drops the connection: dial never yields an id.
+        assert!(alice.dial(&dial_addr).await.is_err());
+    }
+}

@@ -37,22 +37,23 @@ flowchart LR
 
 ### P1 — Ship the wire (libp2p)
 
-- **Why now:** the protocol is real; only the *wire* is mocked. Nothing multi-machine works
+- **Why now:** the protocol is real; only the *wire* was mocked. Nothing multi-machine works
   until this lands — it is the single blocker behind every other item.
 - **Deliverables:** a real `Libp2pNetwork` behind the existing `libp2p` feature, and its
   construction replacing `MockNetwork` in the daemon.
 - **Tasks:**
-  - [ ] `argus-net` — implement `libp2p_transport` (QUIC transport + `request-response` +
+  - [x] `argus-net` — implement `libp2p_transport` (QUIC transport + `request-response` +
     `gossipsub` + `identify`), mapping onto the four `PeerNetwork` methods
     (`dial` / `request` / `broadcast` / `peers`).
-  - [ ] `argus-net` — carry the existing [`Handshake`](../crates/argus-net/src/handshake.rs)
+  - [x] `argus-net` — carry the existing [`Handshake`](../crates/argus-net/src/handshake.rs)
     on connect and gate on `network_id` via `DiscoveryService::verify_handshake`.
-  - [ ] `argus-node` — build the transport at boot (feature-gated); dial `seeds`; run the
-    Query/Challenge/`CrawledDoc` handlers. Retire the `MockNetwork` boot path.
-  - [ ] `argus-cli` — `check_network` uses the real transport.
-  - [ ] `argus-node` / tests — demote `MockNetwork` to `#[cfg(test)]`; it stays the correct
+  - [x] `argus-node` — build the transport at boot (feature-gated); dial `seeds`; retire the
+    `MockNetwork` boot path. *(Application response handlers — Query/Challenge/`CrawledDoc`
+    — still ack-only; wiring their semantics is the follow-up, tracked by the node `TODO`s.)*
+  - [x] `argus-cli` — `check_network` uses the real transport.
+  - [x] `argus-node` / tests — demote `MockNetwork` to `#[cfg(test)]`; it stays the correct
     test double for `QueryRunner`, it just stops being production.
-  - [ ] `scripts/devnet.sh` — grow into a **two-process real-QUIC** test that asserts the two
+  - [x] `scripts/devnet.sh` — grow into a **two-process real-QUIC** test that asserts the two
     nodes exchange a `SnapshotCommit`.
 - **Done when:** two `argus-node` processes on distinct ports exchange a co-signed
   `SnapshotCommit` over QUIC, and `make devnet` asserts it.

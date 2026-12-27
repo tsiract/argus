@@ -7,10 +7,11 @@ reflect the code as it stands today (defaults are read from
 process runs, and the *recommended* column as where it is comfortable.
 
 > Argus is early: the storage/proof core, the crypto (Ed25519 + signed handshake),
-> and the economy (staking/slashing) are real and tested, but the **P2P transport**
-> is still a mock (`MockNetwork`) — there is no live wire yet (see
-> [security.md](security.md)). The headroom below is for the intended workload,
-> not just the current transport stub.
+> the economy (staking/slashing), and the **P2P transport** are real and tested — a
+> real QUIC wire (`Libp2pNetwork`, behind the `libp2p` feature; see
+> [security.md](security.md)). What is not yet wired is the daemon's *per-request*
+> serving half (Query/Challenge/CrawledDoc). The headroom below is for the intended
+> workload, not just today's skeleton.
 
 ## At a glance
 
@@ -29,8 +30,8 @@ Figures in parentheses are recommended.
 The table above is *sizing guidance*; these are *measurements* taken from the
 shipped image, so you can sanity-check the estimates. Measured with the
 `argus-api` container — the binary that actually serves a query path (index,
-ranking, rate limiter) — against a **203-document index** on a laptop. The P2P
-transport is still a mock (see [security.md](security.md)), so this is the
+ranking, rate limiter) — against a **203-document index** on a laptop. The wire
+is no longer the blocker (the QUIC transport ships), but this is still the
 **process + local-engine cost, not a network workload**.
 
 | State | Resident RAM (RSS) | CPU |

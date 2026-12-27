@@ -67,9 +67,9 @@ Detection is **shipped and tested**, and settlement *execution* now ships too:
   stake** — and folds the result into the epoch's `settlement_root` (tested:
   `faults_slash_the_full_stake_and_show_in_the_root`).
 - What is *not* wired is the **live node loop** that detects those faults over a real wire and
-  calls `settle`; everything runs over the in-process **`MockNetwork`** today, so the *logic* is
-  proven but the *adversarial network timing* (unpredictable challenges, deadlines, silence) is
-  not yet exercised on a real wire.
+  calls `settle`; the transport is real (QUIC) but the daemon's per-request serving half is not,
+  so the *logic* is proven but the *adversarial network timing* (unpredictable challenges,
+  deadlines, silence) is still exercised in-process, not yet on a real wire.
 
 The full shipped-vs-designed scorecard lives in [security.md §3](security.md) and
 [§5](security.md); the per-protocol specs are under [protocols/](protocols/README.md).

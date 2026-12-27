@@ -13,10 +13,9 @@ use anyhow::{Context, Result};
 use argus_core::ArgusError;
 use argus_core::REPUTATION_COMMITTEE_SIZE;
 use argus_core::config::{BootstrapPhase, NodeConfig};
-use argus_core::ids::{DocId, NodeId, TermHash};
+use argus_core::ids::{DocId, TermHash};
 use argus_econ::{Obol, StakeTable, token::MICRO_PER_OBOL};
 use argus_index::{InvertedIndex, Posting, ShardMap};
-use argus_net::{MockNetwork, PeerNetwork};
 use argus_reputation::{NodeStats, ScoreWeights, reputation_score};
 use argus_storage::{CapacityGuard, ContentStore};
 use clap::{Parser, Subcommand};
@@ -197,32 +196,89 @@ fn check_index() -> Result<Check> {
     })
 }
 
-/// Network: the [`PeerNetwork`] trait round-trips through the mock transport —
-/// dial yields an id, a registered peer answers, a broadcast is recorded, and
-/// the peer set is reported.
+/// Network: the [`PeerNetwork`](argus_net::PeerNetwork) trait round-trips through
+/// the real QUIC transport — two in-process nodes handshake, one dials the other,
+/// a request is answered, and a broadcast is delivered. Requires `--features
+/// libp2p`; without it the check reports the wire as compiled out.
+#[cfg(feature = "libp2p")]
 async fn check_network() -> Result<Check> {
-    let net = MockNetwork::new();
-    let dialed = net.dial("/ip4/127.0.0.1/udp/4001/quic").await.is_ok();
+    use std::time::Duration;
 
-    let peer = NodeId(argus_core::Hash([7u8; 32]));
-    net.add_peer(peer, b"pong".to_vec());
-    let answered = net.request(peer, b"ping").await? == b"pong";
+    use argus_net::{GenesisSpec, Libp2pConfig, Libp2pNetwork, PeerNetwork};
 
-    net.broadcast("snapshots", b"commit").await?;
-    let broadcast = net.broadcasts("snapshots").len() == 1;
-    let listed = net.peers().contains(&peer);
+    /// The topic the check broadcasts on.
+    const TOPIC: &str = "argus/snapshots";
 
-    let ok = dialed && answered && broadcast && listed;
+    /// Poll until a node reports a listen address, or give up.
+    async fn wait_listen(net: &Libp2pNetwork) -> Option<String> {
+        for _ in 0..200 {
+            if let Some(addr) = net.listen_addresses().into_iter().next() {
+                return Some(addr);
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        None
+    }
+
+    let network_id = GenesisSpec::local("argus-doctor").network_id;
+    let listen = vec!["/ip4/127.0.0.1/udp/0/quic-v1".to_owned()];
+    let a = Libp2pNetwork::new(Libp2pConfig {
+        network_id,
+        identity_seed: [0x11; 32],
+        listen: listen.clone(),
+    })
+    .await?;
+    let b = Libp2pNetwork::new(Libp2pConfig {
+        network_id,
+        identity_seed: [0x22; 32],
+        listen,
+    })
+    .await?;
+
+    let dialed = match wait_listen(&b).await {
+        Some(addr) => a
+            .dial(&format!("{addr}/p2p/{}", b.local_peer_id()))
+            .await
+            .is_ok(),
+        None => false,
+    };
+    let listed = a.peers().contains(&b.node_id());
+    let answered = a.request(b.node_id(), b"ping").await.is_ok();
+
+    b.subscribe(TOPIC).await?;
+    a.subscribe(TOPIC).await?;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let _ = a.broadcast(TOPIC, b"commit").await;
+    let mut delivered = false;
+    for _ in 0..100 {
+        if !b.received_broadcasts().is_empty() {
+            delivered = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let ok = dialed && listed && answered && delivered;
     Ok(Check {
         name: "network",
         ok,
         detail: format!(
-            "dial {}, request {}, broadcast {}, peers {}",
+            "quic dial {}, handshake {}, request {}, gossip {}",
             yn(dialed),
-            yn(answered),
-            yn(broadcast),
             yn(listed),
+            yn(answered),
+            yn(delivered),
         ),
+    })
+}
+
+/// Network: the wire is a feature, not a default. Report it as compiled out.
+#[cfg(not(feature = "libp2p"))]
+async fn check_network() -> Result<Check> {
+    Ok(Check {
+        name: "network",
+        ok: true,
+        detail: "wire compiled out — build with `--features libp2p`".to_owned(),
     })
 }
 

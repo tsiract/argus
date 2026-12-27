@@ -105,8 +105,16 @@ impl MerkleTree {
 }
 
 /// Verify a leaf is included under `root` using `proof`.
+///
+/// Fails closed on malformed proofs: the `path` is a `u64` bitmask and can
+/// address at most 64 levels, so a proof carrying more siblings than that is
+/// rejected outright rather than shifting the path out of range. This is a
+/// peer-supplied input and must never panic (see `tests/fuzz.rs`).
 #[must_use]
 pub fn verify_inclusion(root: Hash, leaf: Hash, proof: &MerkleProof) -> bool {
+    if proof.siblings.len() > 64 {
+        return false;
+    }
     let mut acc = leaf;
     for (level, sibling) in proof.siblings.iter().enumerate() {
         acc = if (proof.path >> level) & 1 == 1 {

@@ -29,7 +29,7 @@ reputation tuning.
 
 ## Current status
 
-**Overall: 93%** · Modules: 6 done / 7 total.
+**Overall: 94%** · Modules: 6 done / 7 total.
 
 | # | Module (journey step) | What the user does here | Status | % |
 |---|---|---|---|---|
@@ -39,10 +39,10 @@ reputation tuning.
 | 04 | Query | search a node; get proven, ranked JSON | done | 100% |
 | 05 | Consensus & Economics | commit one epoch; settle OBOL; slash faults | done | 100% |
 | 06 | Reputation & Bootstrap | capture-resistant selection; Genesis→Growth→Mature | done | 100% |
-| 07 | Hardening / Mainnet | audited, frozen-parameter launch | in progress | 29% |
+| 07 | Hardening / Mainnet | audited, frozen-parameter launch | in progress | 43% |
 
 Formulas (stable for this project): **Module %** = checked tasks / total tasks in that phase's
-plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`67 / 72`).
+plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`68 / 72`).
 
 - **Skeleton (M0) — complete.** Workspace, crates, CI, Docker, Makefile, docs, white paper.
 - **Local storage (M1) — complete.** Capacity guard, hash-verified CAS (in-memory + on-disk),
@@ -75,16 +75,16 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`67 / 72`).
 
 ## Current work
 
-- Module: **07 Hardening / Mainnet — in progress.** Phases 01–06 are complete; slices 1–2 of
-  Phase 07 (rate limiting, cross-node determinism) have landed.
-- Task: none in flight — last finished was **slice 2, cross-node determinism**: frozen committed
-  vectors assert that `select_committee` and the client-side rank are identical on independently
-  built nodes for a fixed seed (`argus-reputation/tests/determinism.rs`,
-  `argus-query/tests/determinism.rs`).
+- Module: **07 Hardening / Mainnet — in progress.** Phases 01–06 are complete; slices 1–3 of
+  Phase 07 (rate limiting, cross-node determinism, fuzzing) have landed.
+- Task: none in flight — last finished was **slice 3, fuzzing**: a deterministic fuzz harness now
+  sprays the untrusted-input boundaries (wire decode, Merkle verify, ledger arithmetic) under
+  `make test`; it found and drove fixes for a Merkle-proof shift-overflow panic and negative-amount
+  `mint`/`credit` (`argus-core/tests/fuzz.rs`, `argus-econ/tests/fuzz.rs`).
 - State: idle
-- Next action: **Phase 07 slice 3 — fuzzing.** `cargo-fuzz` targets over the untrusted-input
-  boundaries (wire decode, Merkle verify, ledger arithmetic), each asserted to fail closed; then
-  the observability, devnet, frozen-parameter, and audit slices.
+- Next action: **Phase 07 slice 4 — observability.** A metrics endpoint (requests, hits, cache,
+  faults) and an `argus doctor` self-check that verifies store/index/`PeerNetwork` wiring; then the
+  devnet, frozen-parameter, and audit slices.
 
 ## Definition of done (project)
 

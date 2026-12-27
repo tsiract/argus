@@ -5,8 +5,8 @@ working single node and a public, multi-operator network — so the frontier the
 [security scorecard](../docs/security.md#7-how-secured-is-argus-today--the-honest-scorecard)
 calls *"verifiable-storage research prototype"* becomes one that is safe to run.
 
-**Status:** in progress — slices 1–2 (**API abuse resistance**, **cross-node
-determinism**) landed and tested.
+**Status:** in progress — slices 1–3 (**API abuse resistance**, **cross-node
+determinism**, **fuzzing**) landed and tested.
 
 ## Deliverables
 
@@ -32,8 +32,13 @@ determinism**) landed and tested.
   lock the committee and the ranked order; the pure-multiply combined score is
   pinned bit-exactly, while the `ln`/`powf`-dependent terms lock *ordering*
   (robust to libm differences).
-- [ ] **Fuzzing:** `cargo-fuzz` targets for wire decoding, Merkle verification,
-  and ledger arithmetic; each must fail closed, never panic.
+- [x] **Fuzzing:** a deterministic, dependency-free fuzz harness over the
+  untrusted-input boundaries — wire decoding and Merkle verification
+  (`argus-core/tests/fuzz.rs`), ledger arithmetic (`argus-econ/tests/fuzz.rs`).
+  It runs under `make test` (stable, no nightly/`cargo-fuzz`), so a panic is a
+  hard CI failure. It found and drove two fixes: `verify_inclusion` panicked on
+  a peer-supplied proof with >64 siblings (shift overflow — now fails closed),
+  and `Ledger::mint`/`credit` accepted **negative** amounts (now rejected).
 - [ ] **Observability:** a metrics endpoint (requests, hits, cache, faults) and
   an `argus doctor` command that verifies store/index/`PeerNetwork` wiring.
 - [ ] **Local devnet:** one command (or compose profile) to spin N nodes with a

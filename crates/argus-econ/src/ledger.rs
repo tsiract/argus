@@ -45,8 +45,12 @@ impl Ledger {
     /// Mint new units to `account`, capped by the fixed supply.
     ///
     /// # Errors
-    /// [`ArgusError::Invariant`] if minting would exceed total supply.
+    /// [`ArgusError::Invariant`] if `amount` is negative, or if minting would
+    /// exceed total supply.
     pub fn mint(&mut self, account: &NodeId, amount: Obol) -> Result<()> {
+        if amount.0 < 0 {
+            return Err(ArgusError::Invariant("mint amount must be non-negative"));
+        }
         let cap = Obol(crate::token::TOTAL_SUPPLY_MICRO);
         let new_minted = self
             .minted
@@ -62,8 +66,12 @@ impl Ledger {
     /// Credit `amount` to `account`.
     ///
     /// # Errors
-    /// [`ArgusError::Invariant`] on overflow.
+    /// [`ArgusError::Invariant`] if `amount` is negative (which would let a
+    /// caller drive a balance below zero), or on overflow.
     pub fn credit(&mut self, account: &NodeId, amount: Obol) -> Result<()> {
+        if amount.0 < 0 {
+            return Err(ArgusError::Invariant("credit amount must be non-negative"));
+        }
         let entry = self.balances.entry(*account).or_default();
         *entry = entry
             .checked_add(amount)

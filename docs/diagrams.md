@@ -369,17 +369,18 @@ flowchart LR
         s4["Libp2pNetwork wire<br/>QUIC + gossipsub + identify"]
         s5["argus-api<br/>self-hosted personal engine"]
         s6["discovery<br/>DNS seeds + Kademlia DHT"]
+        s7["validator loop in argus-node<br/>validate · settle"]
     end
     subgraph designed["DESIGNED — not wired yet"]
         d1["node request handlers<br/>Query · Challenge · CrawledDoc"]
-        d2["live node loop in argus-node<br/>serve · validate · settle"]
     end
 ```
 
 The honest one-liner: **the network protocol is done, and the wire now ships** — `Libp2pNetwork`
 is real (QUIC) and the daemon constructs it at boot, with live discovery (DNS seeds + Kademlia
-DHT) alongside it. What remains is the *serving* half: per-request `Query` / `Challenge` /
-`CrawledDoc` handlers and the live node loop — see the status notes in
+DHT) alongside it, and the daemon's `validator` role runs the live epoch loop (PoSt sweep →
+settle). What remains is the *serving* half: per-request `Query` / `Challenge` / `CrawledDoc`
+handlers, which also feed the loop the placement it polices — see the status notes in
 [plans/00-roadmap.md](../plans/00-roadmap.md) and the transport seam in
 [architecture.md §2](architecture.md).
 

@@ -32,7 +32,7 @@ Argus is built on one rule: **verify, don't trust.** A node never believes anoth
 | Assumption | Status |
 |---|---|
 | BLAKE3 is collision- and preimage-resistant | relied upon (standard) |
-| A signature scheme binds identities to messages | **implemented** — Ed25519 ([signer.rs](../crates/argus-net/src/signer.rs)); commit-payload bytes not yet verified (§4) |
+| A signature scheme binds identities to messages | **implemented** — Ed25519 ([signer.rs](../crates/argus-net/src/signer.rs)); only `Receipt`'s signature bytes are not yet verified (§4) |
 | Byzantine committee weight is `< ⅓` of stake | design assumption (whitepaper §12.1) |
 | Honest majority of *stake*, not of *nodes* | by design — selection is stake-weighted |
 
@@ -71,13 +71,17 @@ Each row is an attacker goal and the mechanism that answers it, with how far it 
 | Fill a node's disk | `CapacityGuard` refuses writes when full | [capacity.rs](../crates/argus-storage/src/capacity.rs) | **Shipped** |
 | Serve corrupt bytes from disk | CAS re-verifies the hash on every read | [cas.rs](../crates/argus-storage/src/cas.rs) | **Shipped** |
 
-> **The load-bearing caveat.** Detection *and* settlement are built. `EpochLoop::settle`
+> **The load-bearing caveat.** Detection *and* settlement are built, and a **running node** now
+> drives them. `EpochLoop::settle`
 > ([epoch.rs](../crates/argus-consensus/src/epoch.rs)) takes the detected faults, calls
 > `StakeTable::slash` on each — seizing the node's **whole stake** — and folds the result
 > into the epoch's `settlement_root` (tested: `faults_slash_the_full_stake_and_show_in_the_root`).
-> What is *not* wired is the **live node loop** that detects faults over a real wire and calls
-> `settle`; the transport itself is real (QUIC), but the daemon's per-request serving half is
-> not yet, so adversarial *network timing* is still exercised in-process (§8).
+> The daemon's `validator` role arms the live loop that produces those faults: each epoch a
+> [`ValidatorLoop`](../crates/argus-node/src/validator.rs) sweeps every hoster it knows with a
+> PoSt challenge ([post.rs](../crates/argus-storage/src/post.rs)), credits the proofs, and calls
+> `settle` — so slashing is exercised from a running node, not only a library call. What is *not*
+> yet wired is the hoster's **serving half**: a peer cannot be *asked* over the wire for a
+> `Query`/`Challenge` yet, so adversarial *network timing* is still exercised in-process (§8).
 
 ---
 
@@ -153,7 +157,7 @@ adjudication is needed.
 | Sybil resistance | **Present** — stake-gated + registration PoW ticket (both shipped & tested) |
 | Byzantine consensus safety | **Prototype** — quorum math **and** commit-signature-byte verification exist; no BFT round protocol, no seed generation |
 | Identity authentication | **Present** — Ed25519 identities; handshake, PoC admission, and commit co-signatures all verify the bytes; only `Receipt.signature` is not yet checked |
-| Fault enforcement (slashing) | **Present** — `EpochLoop::settle` seizes the whole stake of provably faulty nodes (tested); the live node loop is not yet running |
+| Fault enforcement (slashing) | **Present** — `EpochLoop::settle` seizes the whole stake of provably faulty nodes (tested), and the daemon's `validator` role now runs the live fault-detection loop that calls it each epoch |
 | Transport security | **Partial** — the QUIC wire ships (`Libp2pNetwork`) with live discovery; the daemon's per-request serving half is not wired |
 | DoS / abuse resistance | **Partial** — per-client fixed-window rate limiting on `argus-api` (`429` + `Retry-After`); the p2p transport now caps connections per peer and per subnet (anti-eclipse) |
 | Operational visibility | **Present** — `GET /metrics` runtime counters (requests, rate-limited, searches, faults) + `argus doctor` wiring self-check ([metrics.rs](../crates/argus-api/src/metrics.rs)); `argus doctor` exits non-zero on a broken layer |
@@ -162,9 +166,10 @@ adjudication is needed.
 storage proofs are real, tested, and reduce cheating to a falsifiable statement — and the
 *identity*, *consensus*, and *enforcement* layers are now substantially real too: Ed25519
 identities, the signed handshake, the registration PoW ticket, cryptographic commit-signature
-verification, and stake slashing all ship and are tested. The frontier has moved to the
-**network**: the live fault-detection loop, epoch seed generation, and the BFT round protocol
-are the outstanding pieces (the QUIC transport itself now ships).
+verification, stake slashing, and a running validator loop that detects faults and settles
+slashes all ship and are tested. The frontier has moved to the **network**: wiring the daemon's
+per-request serving half, epoch seed generation, and the BFT round protocol are the outstanding
+pieces (the QUIC transport itself now ships).
 Treat Argus today as a **verifiable-storage research prototype with a real crypto core**, not
 yet a hardened network.
 
@@ -180,10 +185,13 @@ Ordered roughly by security impact:
    signature bytes** over the commit digest against a caller-supplied
    [`Verifier`](../crates/argus-core/src/crypto.rs) registry, on top of the signer-ID quorum check.
    The one payload `signature` field still unchecked is `Receipt`'s (§4).
-2. **Live fault-detection loop** — slashing *execution* ships and is tested
+2. ~~**Live fault-detection loop**~~ — **closed (P8).** Slashing *execution* ships and is tested
    ([`EpochLoop::settle`](../crates/argus-consensus/src/epoch.rs) seizes the whole stake of a
-   provably faulty node), but no running node yet detects faults over the wire and calls it —
-   that waits on the serving half (item 5).
+   provably faulty node), and the daemon's `validator` role now runs a
+   [`ValidatorLoop`](../crates/argus-node/src/validator.rs) that sweeps hosters with PoSt each
+   epoch, turns failures into faults, and calls `settle` — so a running node detects faults and
+   settles a slash. What remains is the hoster's *serving* half (item 5), which lets hosters be
+   challenged over the wire.
 3. **Epoch seed generation** — committee/challenge unpredictability needs an unpredictable
    seed; its origin is not implemented.
 4. **Real BFT consensus** — only quorum math; no propose/vote/commit rounds
@@ -202,8 +210,8 @@ Ordered roughly by security impact:
 8. **Query privacy** — queries are not yet blinded/oblivious.
 
 The backend circuits item 4 and the crawler item 6 beyond the shipped wire — plus the
-serving-loop and consensus gaps (items 1–5) — are consolidated and ordered as **[P8 — Node
-serving loop + open protocol gaps](../plans/08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps)**.
+serving half and the remaining consensus gaps (items 3–5) — are consolidated and ordered as
+**[P8 — Node serving loop + open protocol gaps](../plans/08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps)**.
 The long tail of deferred ideas lives in [plans/07-backlog.md](../plans/07-backlog.md); an
 external audit and fuzzing are gated before mainnet.
 
@@ -252,12 +260,15 @@ frozen constant is a hard fork by definition.
 | Determinism | independent nodes agree byte-for-byte on selection and ranking | `argus-reputation/tests/determinism.rs`, `argus-query/tests/determinism.rs` |
 | API abuse | the limiter is bounded and cannot be memory-amplified | `argus-api/src/ratelimit.rs` |
 | Handshake authentication | a forged, replayed, or cross-network handshake is rejected before any payload is trusted | `argus-net/src/{handshake,signer}.rs` |
+| Snapshot commit co-signatures | a commit that names enough signer IDs but carries forged signature bytes is rejected | `argus-consensus/src/lib.rs` |
 
-**Explicitly out of scope** (specified, not built — see §4 and §8): commit-payload signature
-*byte* verification, the live fault-detection loop, epoch-seed generation, a real BFT round
-protocol, the libp2p transport, and the cross-crawler PoC resolver. Findings that reduce to
-these known gaps are expected; the audit's value is in the *shipped* verification core above —
-now including the signed handshake, the registration PoW ticket, and stake slashing.
+**Explicitly out of scope** (specified, not built — see §4 and §8): epoch-seed generation, a real
+BFT round protocol, the libp2p transport's per-request serving half (the `Query`/`Challenge`/
+`CrawledDoc` handlers), and the cross-crawler PoC resolver. `Receipt.signature` byte verification
+is the one remaining unchecked signature. Findings that reduce to these known gaps are expected;
+the audit's value is in the *shipped* verification core above — now including the signed handshake,
+the registration PoW ticket, cryptographic commit-signature verification, and stake slashing driven
+by the live validator loop.
 
 **Reproduce the claims.**
 

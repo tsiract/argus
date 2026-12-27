@@ -83,8 +83,10 @@ pub struct PostFault {
 /// The settlement of one epoch's PoSt sweep.
 #[derive(Clone, Debug, Default)]
 pub struct PostOutcome {
-    /// Proven storage, one [`Meter::StorageProven`] per hoster that answered.
-    pub proven: Vec<Meter>,
+    /// Proven storage, one [`Meter::StorageProven`] per hoster that answered,
+    /// each **paired with the hoster** that proved it so a caller can attribute
+    /// the meter to the right earner (a shard may have several replicas).
+    pub proven: Vec<(NodeId, Meter)>,
     /// Detected faults, to be slashed by the epoch loop.
     pub faults: Vec<PostFault>,
     /// How many hosters were challenged.
@@ -159,11 +161,14 @@ impl<'a, N: PeerNetwork> PostLoop<'a, N> {
                 Ok(bytes) => match serde_json::from_slice::<ChallengeResponse>(&bytes) {
                     Ok(response) => {
                         match verify_storage_challenge(&challenge, &response, commit.root) {
-                            Ok(()) => proven.push(Meter::StorageProven {
-                                shard: commit.shard,
-                                epoch,
-                                bytes: commit.bytes,
-                            }),
+                            Ok(()) => proven.push((
+                                commit.hoster,
+                                Meter::StorageProven {
+                                    shard: commit.shard,
+                                    epoch,
+                                    bytes: commit.bytes,
+                                },
+                            )),
                             Err(err) => faults.push(PostFault {
                                 hoster: commit.hoster,
                                 shard: commit.shard,
@@ -368,12 +373,16 @@ mod tests {
         assert!(outcome.faults.is_empty(), "{:?}", outcome.faults);
         match outcome.proven.as_slice() {
             [
-                Meter::StorageProven {
-                    shard: s,
-                    epoch: e,
-                    bytes,
-                },
+                (
+                    hoster,
+                    Meter::StorageProven {
+                        shard: s,
+                        epoch: e,
+                        bytes,
+                    },
+                ),
             ] => {
+                assert_eq!(*hoster, a);
                 assert_eq!((*s, *e, *bytes), (shard, Epoch(7), 4096));
             }
             other => panic!("expected one StorageProven, got {other:?}"),

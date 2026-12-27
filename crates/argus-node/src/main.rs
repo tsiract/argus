@@ -17,6 +17,12 @@ use clap::{Args, Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+// The validator loop is driven from the wire (`boot_network`, `libp2p`) and
+// exercised directly by its own unit tests, so it is only compiled for those
+// two builds — a plain build has neither a network nor the tests to use it.
+#[cfg(any(feature = "libp2p", test))]
+mod validator;
+
 /// Command-line surface for the node daemon.
 ///
 /// Every option is `Option`-al (and env-backed) so the resolver can tell an
@@ -206,7 +212,8 @@ async fn run_node(cli: Cli, config: NodeConfig) -> Result<()> {
 
     boot_network(&cli, &config).await?;
 
-    // TODO(consensus): start the validator loop if the validator role is set.
+    // The validator loop (PoSt sweep → settle) starts with the wire below, in
+    // `boot_network`, where it has a network to sweep over.
     // TODO(host): spawn the request handlers for Query/Challenge/CrawledDoc.
     // TODO(api): if the query role is set, serve the API (see `argus-api`).
     Ok(())
@@ -436,12 +443,22 @@ async fn demo_query(committee_size: usize) -> Result<()> {
 /// broadcasts. Without the feature the wire is compiled out and this says so.
 #[cfg(feature = "libp2p")]
 async fn boot_network(cli: &Cli, config: &NodeConfig) -> Result<()> {
+    use argus_consensus::EpochLoop;
+    use argus_core::time::Epoch;
+    use argus_econ::meter::Rates;
     use argus_net::{GenesisSpec, Libp2pConfig, Libp2pNetwork, PeerNetwork};
     use std::sync::Arc;
     use tokio::sync::Semaphore;
 
     /// The gossip topic snapshot commits travel on.
     const SNAPSHOT_TOPIC: &str = "argus/snapshots";
+
+    /// How often a validating node runs one epoch's PoSt sweep + settlement.
+    ///
+    /// A local ticker stands in for network-agreed epochs until P8's BFT round
+    /// protocol lands; until then a validator advances its own epoch on this
+    /// clock.
+    const EPOCH_INTERVAL: Duration = Duration::from_secs(20);
 
     let genesis = match cli.network.as_deref() {
         None | Some("argus-mainnet") => GenesisSpec::mainnet(),
@@ -533,6 +550,30 @@ async fn boot_network(cli: &Cli, config: &NodeConfig) -> Result<()> {
         tracing::info!(ceiling, "inbound request ceiling enforced");
     }
 
+    // A validating node settles one epoch per tick: each epoch it sweeps every
+    // hoster it knows with a PoSt challenge, credits the proofs, slashes the
+    // faults. Only the `validator` role runs it; the other roles just carry the
+    // wire. With no placement learned yet it settles each epoch clean, and
+    // starts slashing the moment the request handlers supply a
+    // `ShardCommitment` (TODO(host)).
+    let mut validator = config.roles.contains(&Role::Validator).then(|| {
+        validator::ValidatorLoop::new(
+            EpochLoop::new(Epoch::GENESIS, config.phase, Rates::v1()),
+            Vec::new(),
+        )
+    });
+    let mut epoch_ticker = tokio::time::interval(EPOCH_INTERVAL);
+    epoch_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // The first tick completes immediately; consume it so the first settlement
+    // is a full interval in, once the wire has formed a mesh.
+    epoch_ticker.tick().await;
+    if validator.is_some() {
+        tracing::info!(
+            interval_secs = EPOCH_INTERVAL.as_secs(),
+            "validator loop armed"
+        );
+    }
+
     tracing::info!("wire running — press Ctrl-C to stop");
     let mut reported = 0;
     let mut handlers = tokio::task::JoinSet::new();
@@ -569,12 +610,34 @@ async fn boot_network(cli: &Cli, config: &NodeConfig) -> Result<()> {
                     });
                 }
             }
+            _ = epoch_ticker.tick(), if validator.is_some() => {
+                if let Some(loop_) = validator.as_mut() {
+                    let epoch = loop_.epoch();
+                    let settled = loop_.tick(&net, validator::epoch_seed(epoch)).await;
+                    match settled {
+                        Ok(settlement) => tracing::info!(
+                            epoch = epoch.0,
+                            credits = settlement.credits().len(),
+                            slashes = settlement.slashes().len(),
+                            issued_micro = settlement.issued().0,
+                            staked_micro = loop_.economy().stakes().total().0,
+                            "epoch settled"
+                        ),
+                        Err(error) => {
+                            tracing::error!(epoch = epoch.0, %error, "epoch settlement failed");
+                        }
+                    }
+                }
+            }
         }
     }
     Ok(())
 }
 
 /// Wire disabled: this build has no transport. Say so and move on.
+///
+/// The validator loop lives with the wire (see the `libp2p` build above): a
+/// PoSt sweep has no hosters to challenge without a network to reach them over.
 #[cfg(not(feature = "libp2p"))]
 async fn boot_network(cli: &Cli, _config: &NodeConfig) -> Result<()> {
     if cli.listen.is_empty() && cli.dial.is_empty() && cli.announce.is_none() {

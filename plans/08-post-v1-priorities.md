@@ -5,7 +5,7 @@
 
 Phases 01–07 are complete (`72 / 72`) and every tracked task is checked
 ([00-roadmap.md](00-roadmap.md)). **P1–P7 have since shipped**, and **P8 is in progress**
-(commit-signature verification landed first). What remains is mostly
+(commit-signature verification and the live validator loop landed first). What remains is mostly
 **connecting real machines** and **making hosting worth someone's disk** — plus a smaller set
 of protocol gaps the network surface exposes (P8). This plan takes the honest priority order
 and the hoster-attraction picture and works them into ordered, shippable slices.
@@ -55,7 +55,7 @@ flowchart LR
   - [x] `argus-node` — build the transport at boot (feature-gated); dial `seeds`; retire the
     `MockNetwork` boot path. *(Application response handlers — Query/Challenge/`CrawledDoc`
     — are still ack-only; wiring their semantics is [P8](#p8--node-serving-loop--open-protocol-gaps),
-    tracked by the node `TODO(host)`/`TODO(consensus)`/`TODO(api)` markers.)*
+    tracked by the node `TODO(host)`/`TODO(api)` markers.)*
   - [x] `argus-cli` — `check_network` uses the real transport.
   - [x] `argus-node` / tests — demote `MockNetwork` to `#[cfg(test)]`; it stays the correct
     test double for `QueryRunner`, it just stops being production.
@@ -207,9 +207,15 @@ flowchart LR
 - **Tasks:**
   - [ ] `argus-node` — **Query / Challenge / `CrawledDoc` handlers** (`TODO(host)`): answer a
     shard query with proof-carrying hits, challenge storage (PoSt), admit a signed `CrawledDoc`.
-  - [ ] `argus-node` — the **live node loop** (`TODO(consensus)`): run the validator/epoch loop
+  - [x] `argus-node` — the **live node loop** (`TODO(consensus)`): run the validator/epoch loop
     and the PoSt fault-detection sweep, so `EpochLoop::settle` is called from a running node
     ([security.md §8.2](../docs/security.md)).
+    **Shipped:** a validating node runs a [`ValidatorLoop`](../crates/argus-node/src/validator.rs)
+    on an epoch ticker — each epoch it sweeps every hoster it knows via [`PostLoop`](../crates/argus-storage/src/post.rs),
+    credits the proven meters, turns each failed sweep into a [`Fault`](../crates/argus-consensus/src/epoch.rs),
+    and calls `EpochLoop::settle`; the `validator` role arms it in `boot_network`. `PostOutcome::proven`
+    now carries the hoster id so each meter is attributed to its earner. Proven by
+    `validator::tests::a_failed_post_sweep_is_detected_and_slashed` (a deleter's whole stake is seized).
   - [ ] `argus-node` — serve the **query-role API** (`TODO(api)`): stand up the daemon's own HTTP
     surface at `api_bind` (today that is the separate [`argus-api`](../crates/argus-api) binary) —
     this is also the vehicle for **P6**'s `/rewards` and for [audit-gap (iv)](00-roadmap.md#audit-gaps--status).

@@ -138,6 +138,5 @@ Every `TODO(...)` marker in the source maps to a plan entry, so no marker is orp
 
 | Marker | Location | Tracked in |
 |---|---|---|
-| `TODO(consensus)` — start the validator loop | [`argus-node/src/main.rs`](../crates/argus-node/src/main.rs) | [08 · P8](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps) |
 | `TODO(host)` — Query/Challenge/`CrawledDoc` handlers | [`argus-node/src/main.rs`](../crates/argus-node/src/main.rs) | [08 · P8](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps) |
 | `TODO(api)` — serve the query-role API | [`argus-node/src/main.rs`](../crates/argus-node/src/main.rs) | [08 · P8](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps) (vehicles [08 · P6](08-post-v1-priorities.md)) |

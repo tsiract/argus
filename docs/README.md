@@ -9,6 +9,10 @@ Deep-dive references for the Argus protocol. Start with the
 | [architecture.md](architecture.md) | Crate map, data flow, wire types, how the pieces compose |
 | [diagrams.md](diagrams.md) | Picture-first map: crate graph, transport seam, connection, query proof, earning, epoch, phases |
 | [security.md](security.md) | Security model, threat model, and an honest shipped-vs-designed posture |
+| [anti-cheat.md](anti-cheat.md) | How storage fraud is proven and punished: three cheats → PoSt/PoRep/PoR, root-binding, slashing |
+| [identity-and-tokens.md](identity-and-tokens.md) | How a node's hash ID is generated (key-hash, no mining), Sybil cost, and OBOL vs "mining" |
+| [hosting.md](hosting.md) | Operating a hoster, what it earns, how to attract hosting, and operator-facing improvements |
+| [mobile.md](mobile.md) | Phones as clients / opportunistic hosters / not validators, and the real blockers |
 | [consensus.md](consensus.md) | Epoch snapshot, BFT committee, quorum, why no VM |
 | [ranking.md](ranking.md) | Scatter-gather, proof verification, BM25 + content-anchored trust, anti-manipulation |
 | [economics.md](economics.md) | OBOL, earning, staking/slashing, metering, self-dealing exclusion, emission |

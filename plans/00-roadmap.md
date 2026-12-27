@@ -29,12 +29,12 @@ reputation tuning.
 
 ## Current status
 
-**Overall: 68%** · Modules: 1 done / 7 total.
+**Overall: 69%** · Modules: 2 done / 7 total.
 
 | # | Module (journey step) | What the user does here | Status | % |
 |---|---|---|---|---|
 | 01 | Foundation | build the workspace; `argus status` | done | 77% |
-| 02 | Storage & `Proof-of-*` | host content; prove it persists / replicates / serves | in-progress | 90% |
+| 02 | Storage & `Proof-of-*` | host content; prove it persists / replicates / serves | done | 100% |
 | 03 | Index & Crawl | crawl + index pages into a provable index | in-progress | 45% |
 | 04 | Query | search a node; get proven, ranked JSON | done | 100% |
 | 05 | Consensus & Economics | commit one epoch; settle OBOL; slash faults | in-progress | 58% |
@@ -42,29 +42,31 @@ reputation tuning.
 | 07 | Hardening / Mainnet | audited, frozen-parameter launch | pending | 0% |
 
 Formulas (stable for this project): **Module %** = checked tasks / total tasks in that phase's
-plan. **Overall %** = Σ checked / Σ total across phases 01–06 (`44 / 65`). Phase 07 has no task
+plan. **Overall %** = Σ checked / Σ total across phases 01–06 (`45 / 65`). Phase 07 has no task
 list yet.
 
 - **Skeleton (M0) — complete.** Workspace, crates, CI, Docker, Makefile, docs, white paper.
+- **Local storage (M1) — complete.** Capacity guard, hash-verified CAS (in-memory + on-disk),
+  Reed–Solomon erasure, and the whole `Proof-of-*` family (PoSt sweep, PoRep sealing, PoR
+  settlement) are wired and tested, including the adversarial suite.
 - **Query loop (M3) — complete.** Scatter → verify → re-rank runs end-to-end over `MockNetwork`
   (tests in `argus-query`, observable in `argus-node`'s boot `demo_query`); the content-anchored
   `Trust(d)` term lives in the local engine, `argus-cli query` issues the real HTTP request, the
   engine memoizes responses per `(query, limit, index_root)`, and the network scatter fans out
   concurrently (one timeout, not the committee sum) with an opt-in early cutoff.
-- **M1, M2, M4, M5 — scaffolds present.** Every crate has tested primitives; the remaining
+- **M2, M4, M5 — scaffolds present.** Every crate has tested primitives; the remaining
   work is the libp2p transport and the service loops that join them.
 - **M6–M7 — not started.**
 
 ## Current work
 
-- Module: 04 Query (complete). Earliest incomplete step is 02 Storage (90%).
-- Task: none in flight — last finished was **erasure integration** (a systematic
-  Reed–Solomon code over GF(2⁸): `encode`, `reconstruct` from any `10` of `14` shards,
-  and distinct-hoster `place`; `argus-storage/src/erasure.rs`).
+- Module: 02 Storage (complete). Earliest incomplete step is 03 Index & Crawl (45%).
+- Task: none in flight — last finished was the **adversarial test suite** (deleted-block,
+  partial-block, shared-tag, stale-nonce each caught as their own fault, plus an end-to-end
+  three-way-cheat simulation with no false positives; `argus-storage/tests/adversarial.rs`).
 - State: idle
-- Next action: **Fuzz/adversarial tests** — deleted-block, partial-block, shared-tag, and
-  stale-nonce attacks each caught with a slash and no false positives on an honest hoster
-  (`argus-storage`).
+- Next action: **PoC pipeline** — carry a signed `CrawledDoc` through canonicalize → hash →
+  dedup → index, so crawled content enters the provable index (`argus-index` + `argus-crawler`).
 
 ## Definition of done (project)
 

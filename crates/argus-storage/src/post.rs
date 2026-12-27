@@ -278,6 +278,10 @@ mod tests {
         Forge,
         /// Returns no openings (as if the block were deleted).
         Delete,
+        /// Has deleted part of the block: answers only some challenged leaves.
+        Partial,
+        /// Replays an earlier nonce instead of the fresh challenge's.
+        StaleNonce,
     }
 
     /// A network whose peers are hosters holding named shard trees. A peer with
@@ -325,6 +329,14 @@ mod tests {
                     }
                 }
                 Mode::Delete => response.openings.clear(),
+                Mode::Partial => {
+                    // Half the block is gone: only the first leaves can open.
+                    response.openings.truncate(response.openings.len() / 2);
+                }
+                Mode::StaleNonce => {
+                    // A replayed reply must not satisfy a fresh challenge.
+                    response.nonce = challenge.nonce.wrapping_sub(1);
+                }
             }
             serde_json::to_vec(&response).map_err(|err| ArgusError::Codec(err.to_string()))
         }
@@ -396,6 +408,47 @@ mod tests {
 
         let mut net = HosterNet::new();
         net.host(a, tree.clone(), Mode::Delete);
+
+        let commits = vec![commitment(a, shard, &tree, 4096)];
+        let outcome = PostLoop::new(&net, PostConfig::default())
+            .tick(Epoch(7), 42, &commits)
+            .await;
+
+        assert!(outcome.proven.is_empty());
+        assert_eq!(outcome.faults.len(), 1);
+        assert_eq!(outcome.faults[0].hoster, a);
+    }
+
+    #[tokio::test]
+    async fn partial_block_is_a_slashable_fault() {
+        let a = node(1);
+        let shard = ShardId(0);
+        let tree = shard_tree(64);
+
+        let mut net = HosterNet::new();
+        // Part of the block was deleted: only some challenged leaves can open.
+        net.host(a, tree.clone(), Mode::Partial);
+
+        let commits = vec![commitment(a, shard, &tree, 4096)];
+        let outcome = PostLoop::new(&net, PostConfig::default())
+            .tick(Epoch(7), 42, &commits)
+            .await;
+
+        assert!(outcome.proven.is_empty());
+        assert_eq!(outcome.faults.len(), 1);
+        assert_eq!(outcome.faults[0].hoster, a);
+        assert_eq!(outcome.faults[0].shard, shard);
+    }
+
+    #[tokio::test]
+    async fn stale_nonce_response_is_a_slashable_fault() {
+        let a = node(1);
+        let shard = ShardId(0);
+        let tree = shard_tree(64);
+
+        let mut net = HosterNet::new();
+        // A replayed reply carries an earlier nonce — it cannot be fresh.
+        net.host(a, tree.clone(), Mode::StaleNonce);
 
         let commits = vec![commitment(a, shard, &tree, 4096)];
         let outcome = PostLoop::new(&net, PostConfig::default())

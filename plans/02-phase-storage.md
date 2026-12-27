@@ -3,8 +3,8 @@
 **Goal:** a hoster can durably store content, prove it persists, prove it made N distinct
 replicas, and prove it served bytes — with a deterministic slash path for each lie.
 
-**Status:** primitives present; PoSt sweep, PoRep sealing, PoR settlement, the durable
-on-disk store, and erasure placement wired and tested; the adversarial test suite remains.
+**Status:** complete — capacity guard, CAS, erasure, the `Proof-of-*` family, the durable
+on-disk store, and the adversarial test suite are all wired and tested.
 
 ## Deliverables
 
@@ -29,13 +29,18 @@ on-disk store, and erasure placement wired and tested; the adversarial test suit
 - [x] **Erasure integration:** systematic Reed–Solomon over GF(2⁸) — encode a blob into
       `10+4` shards, `place` them on distinct hosters, and `reconstruct` the blob from any
       `10` survivors (tested exhaustively over all loss patterns).
-- [ ] Fuzz/adversarial tests: deleted-block, partial-block, shared-tag, stale-nonce.
+- [x] **Fuzz/adversarial tests:** deleted-block, partial-block, shared-tag, and stale-nonce
+      attacks each caught as their own fault (PoSt modes + unit tests), plus an end-to-end
+      simulation (`tests/adversarial.rs`) where one hoster that lies three ways is caught
+      three times with no false positive on an honest hoster under simulated latency.
 
 ## Definition of done
 
 An adversarial test where a hoster deletes a block, returns a wrong hash, and shares a
-replica tag is **caught three times**, each producing a slash, with no false positives on
-an honest hoster under simulated latency.
+replica tag is **caught three times**, each producing a slashable fault
+(`tests/adversarial.rs`), with no false positives on an honest hoster under simulated
+latency. The fault is proven here; the stake penalty itself is executed by the epoch loop
+in [Phase 05](05-phase-consensus-econ.md).
 
 ## Risks
 

@@ -6,6 +6,7 @@ Deep-dive references for the Argus protocol. Start with the
 | Document | Covers |
 |---|---|
 | [architecture.md](architecture.md) | Crate map, data flow, wire types, how the pieces compose |
+| [security.md](security.md) | Security model, threat model, and an honest shipped-vs-designed posture |
 | [consensus.md](consensus.md) | Epoch snapshot, BFT committee, quorum, why no VM |
 | [ranking.md](ranking.md) | Scatter-gather, proof verification, BM25 + content-anchored trust, anti-manipulation |
 | [economics.md](economics.md) | OBOL, earning, staking/slashing, metering, self-dealing exclusion, emission |

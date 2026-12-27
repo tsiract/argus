@@ -3,7 +3,9 @@
 **Goal:** content that enters the corpus is signed (PoC), indexed into the term-sharded
 inverted index, and committed by Merkle root so any posting can be proven.
 
-**Status:** primitives present; crawl→index pipeline not wired end-to-end.
+**Status:** primitives present; the PoC pipeline (canonicalize → hash → sign → dedup →
+index) is wired and tested. Sharding placement, snapshot roots, tombstones, link-graph
+commit, and incremental updates remain.
 
 ## Deliverables
 
@@ -20,7 +22,11 @@ inverted index, and committed by Merkle root so any posting can be proven.
 - [x] `forward.rs` — `DocRecord`, `ForwardIndex` + reverse link graph.
 - [x] `crawler/lib.rs` — `CrawlPolicy`, `Frontier` dedup.
 - [x] `normalize.rs` — `normalize_terms` (lowercase, stopwords, positions).
-- [ ] **PoC pipeline:** `CrawledDoc` (signed) → canonicalize → hash → dedup → index.
+- [x] **PoC pipeline:** `CrawledDoc` (signed) → canonicalize → hash → dedup → index
+      (`argus-crawler/src/poc.rs`): versioned canonical form, content hash, crawler signing,
+      and `Indexer::admit` (verify signature → dedup by content hash → store postings +
+      forward record). PoC re-fetch and multi-crawler agreement (spec §2.2–2.3) remain, as
+      does the concrete Ed25519 key type behind the `Signer` seam.
 - [ ] **Sharding placement:** assign shards to hosters via `PeerDirectory`; persist.
 - [ ] **Snapshot roots:** roll shard roots into `SnapshotBuilder` each epoch.
 - [ ] **Tombstones:** document deletions/expiry with provable removal semantics.

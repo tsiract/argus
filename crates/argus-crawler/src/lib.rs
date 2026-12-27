@@ -20,10 +20,15 @@
 //!
 //! Anti-spam hook: crawl output is only *paid* after a challenge window (see
 //! `docs/protocols/proof-of-crawl.md`), so spam farms cannot profit by flooding.
+//!
+//! [`poc`] closes the loop: it canonicalizes and hashes a fetched page, signs
+//! the resulting [`argus_core::wire::CrawledDoc`], and admits signed documents
+//! into the index (verify → dedup → store).
 
 pub mod feed;
 pub mod meta;
 pub mod normalize;
+pub mod poc;
 pub mod text;
 
 use std::collections::{HashSet, VecDeque};
@@ -35,6 +40,10 @@ pub use feed::{
 };
 pub use meta::{FeedKindHint, FeedLink, PageMeta, Robots};
 pub use normalize::normalize_terms;
+pub use poc::{
+    Admission, CANONICALIZATION_VERSION, Indexer, canonical_hash, canonicalize, sign_doc,
+    signing_payload,
+};
 pub use text::visible_text;
 
 /// Politeness and scope limits for a crawler.

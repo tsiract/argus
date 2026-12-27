@@ -136,6 +136,7 @@ name = "argus-crawler"
 version = "0.1.0"
 dependencies = [
  "argus-core",
+ "argus-index",
  "quick-xml",
  "serde",
  "serde_json",

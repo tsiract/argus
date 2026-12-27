@@ -29,20 +29,20 @@ reputation tuning.
 
 ## Current status
 
-**Overall: 69%** · Modules: 2 done / 7 total.
+**Overall: 71%** · Modules: 2 done / 7 total.
 
 | # | Module (journey step) | What the user does here | Status | % |
 |---|---|---|---|---|
 | 01 | Foundation | build the workspace; `argus status` | done | 77% |
 | 02 | Storage & `Proof-of-*` | host content; prove it persists / replicates / serves | done | 100% |
-| 03 | Index & Crawl | crawl + index pages into a provable index | in-progress | 45% |
+| 03 | Index & Crawl | crawl + index pages into a provable index | in-progress | 55% |
 | 04 | Query | search a node; get proven, ranked JSON | done | 100% |
 | 05 | Consensus & Economics | commit one epoch; settle OBOL; slash faults | in-progress | 58% |
 | 06 | Reputation & Bootstrap | capture-resistant selection; Genesis→Growth→Mature | in-progress | 33% |
 | 07 | Hardening / Mainnet | audited, frozen-parameter launch | pending | 0% |
 
 Formulas (stable for this project): **Module %** = checked tasks / total tasks in that phase's
-plan. **Overall %** = Σ checked / Σ total across phases 01–06 (`45 / 65`). Phase 07 has no task
+plan. **Overall %** = Σ checked / Σ total across phases 01–06 (`46 / 65`). Phase 07 has no task
 list yet.
 
 - **Skeleton (M0) — complete.** Workspace, crates, CI, Docker, Makefile, docs, white paper.
@@ -60,13 +60,14 @@ list yet.
 
 ## Current work
 
-- Module: 02 Storage (complete). Earliest incomplete step is 03 Index & Crawl (45%).
-- Task: none in flight — last finished was the **adversarial test suite** (deleted-block,
-  partial-block, shared-tag, stale-nonce each caught as their own fault, plus an end-to-end
-  three-way-cheat simulation with no false positives; `argus-storage/tests/adversarial.rs`).
+- Module: 03 Index & Crawl (in-progress). Earliest incomplete step is still 03.
+- Task: none in flight — last finished was the **PoC pipeline** (canonicalize → versioned
+  content hash → crawler signing → `Indexer::admit` with signature check + dedup;
+  `argus-crawler/src/poc.rs`).
 - State: idle
-- Next action: **PoC pipeline** — carry a signed `CrawledDoc` through canonicalize → hash →
-  dedup → index, so crawled content enters the provable index (`argus-index` + `argus-crawler`).
+- Next action: **Sharding placement** — assign each index shard to hosters via the peer
+  directory and persist the placement, so a shard's root has a known custodian
+  (`argus-index`).
 
 ## Definition of done (project)
 

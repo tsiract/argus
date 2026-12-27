@@ -601,6 +601,12 @@ pub(crate) fn resolve_links(base: &str, hrefs: &[String]) -> Vec<String> {
             continue;
         }
         let resolved = resolve_url(base, trimmed);
+        // Drop the fragment: `page#section` and `page` are the same document, and
+        // a fragment can never anchor a content-addressed edge.
+        let resolved = match resolved.split_once('#') {
+            Some((head, _)) => head.to_owned(),
+            None => resolved,
+        };
         if !(resolved.starts_with("http://") || resolved.starts_with("https://")) {
             continue;
         }
@@ -1002,6 +1008,10 @@ mod tests {
             "mailto:hi@a.example".to_owned(),
             "https://a.example/dir/page".to_owned(),
             "https://b.example/x".to_owned(),
+            // A fragment on a path is stripped, not treated as a new page:
+            "https://b.example/x#section".to_owned(),
+            // …and a self-link with a fragment collapses onto `base`.
+            "https://a.example/dir/page#top".to_owned(),
         ];
         assert_eq!(
             resolve_links(base, &hrefs),

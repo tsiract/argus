@@ -277,6 +277,9 @@ async function doCrawl() {
       body: JSON.stringify({ url }),
     });
     let msg = r.outcome;
+    if (typeof r.crawled === 'number' && r.crawled > 1) {
+      msg += ' \u00B7 ' + r.crawled + ' pages, ' + r.indexed + ' indexed';
+    }
     if (r.feed_subscribed) msg += ' \u00B7 subscribed to ' + r.feed_subscribed;
     setStatus('crawl-status', msg, r.outcome === 'indexed' ? 'ok' : '');
     $('crawl-url').value = '';

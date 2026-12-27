@@ -134,9 +134,13 @@ Opening that address gives you a familiar search page (the `web/` assets). It re
 From the Host console in the UI, or with `curl`:
 
 ```bash
-# index a page (the server fetches and parses it)
+# index a page and follow its links (breadth-first; same-host, capped at 100 pages)
 curl -X POST localhost:8080/crawl -H 'content-type: application/json' \
      -d '{"url":"https://blog.rust-lang.org/"}'
+
+# bound the walk: 2 hops, at most 50 pages, following links across hosts
+curl -X POST localhost:8080/crawl -H 'content-type: application/json' \
+     -d '{"url":"https://blog.rust-lang.org/","depth":2,"max_pages":50,"same_host":false}'
 
 # follow a feed, then ingest whatever is new
 curl -X POST localhost:8080/feeds -H 'content-type: application/json' \

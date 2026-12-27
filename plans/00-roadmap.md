@@ -82,13 +82,31 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
 - Module: **none — all seven phases complete.** Phases 01–07 are done (Phase 07 closed at
   slices 1–7: rate limiting, cross-node determinism, fuzzing, observability, local devnet,
   frozen parameters, audit-readiness).
-- Task: none in flight — last finished was **slice 7, external audit (repo side)**: the
-  pre-audit readiness packet ([docs/security.md §11](../docs/security.md)) — frozen reference,
-  in-scope invariants, out-of-scope gaps, and the commands to reproduce every claim.
+- Task: none in flight — last finished was a **post-audit gap closure on Phase 03**: `/crawl`
+  now expands the frontier (bounded, host-scoped breadth-first link-following with
+  `depth`/`max_pages`/`same_host`), and outbound links are fragment-canonicalized so
+  `page#section` is no longer indexed as a second, duplicate document. This refines the
+  shipped crawler rather than adding a tracked task, so the tally stays `72 / 72`.
 - State: idle
 - Next action: **none in-repo.** The remaining steps are out-of-band by nature — engaging an
-  independent auditor for their sign-off, then the live libp2p transport / public-testnet launch.
-  Every task the roadmap tracks is checked (`72 / 72`).
+  independent auditor for their sign-off, then the live libp2p transport / public-testnet
+  launch. Every task the roadmap tracks is checked (`72 / 72`).
+
+### Audit gaps — status
+
+The post-audit review surfaced four gaps; none is a missing module task:
+
+- **(i) `/crawl` did not expand the frontier — closed.** `/crawl` now runs a bounded,
+  host-scoped BFS over the pages it fetches (`depth` ≤ 3, `max_pages` ≤ 100, `same_host`
+  default true), and `resolve_links` strips fragments so link variants are not double-indexed.
+- **(ii) No crawler stealth / Cloudflare evasion — by design.** The project's answer to
+  anti-bot defences is economic and cryptographic (many egress peers + PoC verification of
+  fetched bytes), not HTTP/TLS fingerprint impersonation.
+- **(iii) The network transport is still `MockNetwork` — out-of-band.** Swapping in libp2p is
+  the M6 public-testnet launch step the maintainers drive.
+- **(iv) `argus-node --api-bind` is a forward-looking field.** Today the HTTP API/UI is served
+  by the `argus-api` binary ([docs/requirements.md §Networking](../docs/requirements.md));
+  the daemon's own query-role server lands with the transport.
 
 ## Definition of done (project)
 

@@ -19,7 +19,7 @@
 //! - `GET  /metrics`             runtime counters (requests, rate limits, cache, faults)
 //! - `GET  /search?q=&limit=`    rank a query against the local index
 //! - `POST /index`               index a page (raw `html`, or a `url` to fetch)
-//! - `POST /crawl`               fetch a URL, index it, auto-subscribe to feeds
+//! - `POST /crawl`               fetch a URL, follow its links, index the pages
 //! - `GET  /feeds`               list per-site feed subscriptions
 //! - `POST /feeds`               subscribe to a feed (RSS / Atom / JSON)
 //! - `POST /feeds/poll`          poll every due feed and ingest new items
@@ -32,13 +32,14 @@ mod engine;
 mod metrics;
 mod ratelimit;
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use argus_core::PROTOCOL_VERSION;
-use argus_crawler::{FeedItem, FeedSubscription, parse_feed};
+use argus_crawler::{FeedItem, FeedSubscription, Frontier, PageMeta, parse_feed};
 use argus_net::GenesisSpec;
 use argus_query::Component;
 use axum::extract::{ConnectInfo, Query as AxumQuery, Request, State};
@@ -49,7 +50,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use clap::Parser;
 use crawl_gate::CrawlGate;
-use engine::{LocalEngine, origin_of, parse_feed_kind};
+use engine::{IndexOutcome, LocalEngine, origin_of, parse_feed_kind, resolve_links};
 use metrics::Metrics;
 use ratelimit::{Decision, RateLimiter};
 use serde::{Deserialize, Serialize};
@@ -59,6 +60,12 @@ use tower_http::trace::TraceLayer;
 /// The `User-Agent` sent on every outbound fetch, and the token matched against
 /// a site's `robots.txt` `User-agent:` groups.
 const USER_AGENT: &str = concat!("argus-api/", env!("CARGO_PKG_VERSION"));
+
+/// Hard ceiling on how many link-hops a `/crawl` may follow from its seed.
+const MAX_CRAWL_DEPTH: u32 = 3;
+
+/// Hard ceiling on how many pages a single `/crawl` may fetch, seed included.
+const MAX_CRAWL_PAGES: usize = 100;
 
 /// CLI for the self-hosted search engine.
 #[derive(Debug, Parser)]
@@ -276,21 +283,44 @@ struct IndexRequest {
 /// Body for `/crawl`.
 #[derive(Debug, Deserialize)]
 struct CrawlRequest {
-    /// The URL to fetch and index.
+    /// The URL to fetch and index (the seed).
     url: String,
+    /// Link-hops to follow from the seed (`0` = the seed only). Defaults to `0`
+    /// and is clamped to [`MAX_CRAWL_DEPTH`].
+    #[serde(default)]
+    depth: Option<u32>,
+    /// Maximum pages to fetch, seed included. Defaults to and is clamped to
+    /// [`MAX_CRAWL_PAGES`].
+    #[serde(default)]
+    max_pages: Option<usize>,
+    /// Follow only links on the seed's origin (`scheme://host[:port]`).
+    /// Defaults to `true`.
+    #[serde(default)]
+    same_host: Option<bool>,
 }
 
-/// Result of indexing one page.
+/// Result of a crawl. `url`/`outcome`/`fetched`/`feed_subscribed` describe the
+/// seed; `crawled`/`indexed`/`depth` summarize the whole walk.
 #[derive(Debug, Serialize)]
 struct IndexResult {
-    /// The URL that was indexed.
+    /// The seed URL.
     url: String,
-    /// `indexed` | `skipped_robots` | `skipped_empty` | `unchanged`.
+    /// The seed's outcome: `indexed` | `skipped_robots` | `skipped_empty` |
+    /// `unchanged`.
     outcome: &'static str,
-    /// Whether the server fetched the HTML itself.
+    /// Whether the server fetched the seed's HTML itself — `false` for
+    /// caller-supplied HTML or a robots block.
     fetched: bool,
-    /// Feed this page advertised and which we subscribed to, if any.
+    /// Feed the seed advertised and which we subscribed to, if any.
     feed_subscribed: Option<String>,
+    /// Pages visited for this crawl (fetched, blocked, or failed), seed
+    /// included.
+    crawled: usize,
+    /// Pages stored or updated in the index (identical re-crawls are not
+    /// counted).
+    indexed: usize,
+    /// Link-hops the crawl was allowed to follow.
+    depth: u32,
 }
 
 /// Body for `/feeds`.
@@ -575,10 +605,19 @@ async fn index_doc(
         outcome: outcome.as_str(),
         fetched,
         feed_subscribed,
+        crawled: 1,
+        indexed: usize::from(outcome == IndexOutcome::Indexed),
+        depth: 0,
     }))
 }
 
-/// Fetch a URL, index it, and subscribe to whatever feed it advertises.
+/// Fetch a URL, index it, and follow its links outward — a bounded, host-scoped
+/// breadth-first walk. Feeds advertised by the **seed** are auto-subscribed.
+///
+/// Each visited page is fetched the polite way ([`polite_fetch`]), indexed, and
+/// — unless it already sits at the hop limit — its resolved outbound links are
+/// enqueued one hop deeper. The walk stops at `depth` hops, at `max_pages`
+/// fetches, or when the frontier drains.
 async fn crawl(
     State(state): State<AppState>,
     Json(req): Json<CrawlRequest>,
@@ -586,23 +625,93 @@ async fn crawl(
     if req.url.trim().is_empty() {
         return Err(ApiError::bad_request("`url` is required"));
     }
-    let html = match polite_fetch(&state, &req.url).await {
-        Ok(FetchOutcome::Fetched(html)) => html,
-        Ok(FetchOutcome::Blocked) => return Ok(Json(blocked_result(&req.url))),
-        Err(err) => {
-            state.metrics.on_fault();
-            return Err(err);
+    let depth = req.depth.unwrap_or(0).min(MAX_CRAWL_DEPTH);
+    let max_pages = req
+        .max_pages
+        .unwrap_or(MAX_CRAWL_PAGES)
+        .clamp(1, MAX_CRAWL_PAGES);
+    let same_host = req.same_host.unwrap_or(true);
+    let scope = origin_of(&req.url);
+
+    // The seed's own facts, captured for the response header.
+    let (mut seed_outcome, mut seed_fetched, mut seed_feed) =
+        (IndexOutcome::SkippedRobots, false, None);
+
+    let mut frontier = Frontier::new();
+    frontier.push(&req.url);
+    let mut depth_of: HashMap<String, u32> = HashMap::new();
+    depth_of.insert(req.url.clone(), 0);
+
+    let (mut crawled, mut indexed) = (0usize, 0usize);
+    while let Some(url) = frontier.pop() {
+        if crawled >= max_pages {
+            break;
         }
-    };
-    let now = now_unix();
-    let mut engine = state.engine.lock().expect("engine lock poisoned");
-    let outcome = engine.index_page(&req.url, &html, now, None);
-    let feed_subscribed = engine.auto_subscribe(&req.url, &html).map(|s| s.feed_url);
+        let url_depth = depth_of.get(&url).copied().unwrap_or(0);
+        let is_seed = url == req.url;
+        crawled += 1;
+
+        let html = match polite_fetch(&state, &url).await {
+            Ok(FetchOutcome::Fetched(html)) => html,
+            Ok(FetchOutcome::Blocked) => {
+                if is_seed {
+                    return Ok(Json(blocked_result(&req.url)));
+                }
+                continue;
+            }
+            Err(err) => {
+                // A dead link mid-walk is not fatal; only the seed's failure is.
+                if is_seed {
+                    state.metrics.on_fault();
+                    return Err(err);
+                }
+                continue;
+            }
+        };
+
+        let now = now_unix();
+        let (outcome, feed_subscribed, links) = {
+            let mut engine = state.engine.lock().expect("engine lock poisoned");
+            let outcome = engine.index_page(&url, &html, now, None);
+            let feed_subscribed = if is_seed {
+                engine.auto_subscribe(&url, &html).map(|s| s.feed_url)
+            } else {
+                None
+            };
+            let links = if url_depth < depth {
+                resolve_links(&url, &PageMeta::parse(&html).links)
+            } else {
+                Vec::new()
+            };
+            (outcome, feed_subscribed, links)
+        };
+
+        if outcome == IndexOutcome::Indexed {
+            indexed += 1;
+        }
+        if is_seed {
+            seed_outcome = outcome;
+            seed_fetched = true;
+            seed_feed = feed_subscribed;
+        }
+
+        for link in links {
+            if (same_host && origin_of(&link) != scope) || depth_of.contains_key(&link) {
+                continue;
+            }
+            depth_of.insert(link.clone(), url_depth + 1);
+            frontier.push(&link);
+        }
+    }
+
     Ok(Json(IndexResult {
         url: req.url,
-        outcome: outcome.as_str(),
-        fetched: true,
-        feed_subscribed,
+        outcome: seed_outcome.as_str(),
+        fetched: seed_fetched,
+        feed_subscribed: seed_feed,
+        crawled,
+        indexed,
+        depth,
     }))
 }
 
@@ -785,6 +894,9 @@ fn blocked_result(url: &str) -> IndexResult {
         outcome: "skipped_robots",
         fetched: false,
         feed_subscribed: None,
+        crawled: 1,
+        indexed: 0,
+        depth: 0,
     }
 }
 

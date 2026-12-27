@@ -88,9 +88,10 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
   `page#section` is no longer indexed as a second, duplicate document. This refines the
   shipped crawler rather than adding a tracked task, so the tally stays `72 / 72`.
 - State: idle
-- Next action: **none in-repo.** The remaining steps are out-of-band by nature — engaging an
-  independent auditor for their sign-off, then the live libp2p transport / public-testnet
-  launch. Every task the roadmap tracks is checked (`72 / 72`).
+- Next action: **work the post-v1 plan** —
+  [08-post-v1-priorities.md](08-post-v1-priorities.md). The in-repo v1 arc is done
+  (`72 / 72`); the outstanding steps are the auditor's sign-off (out-of-band) plus the
+  post-v1 priorities below.
 
 ### Audit gaps — status
 

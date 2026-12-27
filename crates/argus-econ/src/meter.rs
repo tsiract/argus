@@ -5,11 +5,12 @@ use std::collections::BTreeMap;
 use argus_core::ids::NodeId;
 use argus_core::time::Epoch;
 use argus_core::wire::Meter;
+use serde::Serialize;
 
 use crate::token::Obol;
 
 /// The reward a node earned, broken down by work type.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, Serialize)]
 pub struct Payout {
     /// Earned for proven storage-time (PoSt).
     pub storage: Obol,
@@ -31,7 +32,7 @@ impl Payout {
 }
 
 /// Rates (micro-OBOL per unit) applied when converting meters to payouts.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize)]
 pub struct Rates {
     /// Per byte held per epoch.
     pub storage_per_byte: i64,

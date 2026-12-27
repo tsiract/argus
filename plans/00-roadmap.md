@@ -79,18 +79,19 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
 
 ## Current work
 
-- Module: **post-v1 P5 — light / consumer client — done.** The in-repo v1 arc (phases
+- Module: **post-v1 P6 — hoster observability — done.** The in-repo v1 arc (phases
   01–07) is unchanged at `72 / 72`; post-v1 work is tracked separately and does not move that tally.
-- Task: none in flight — last finished was **P5**: `argus-api`'s `/search` returns
-  **proof-carrying** hits (a `results_root` commitment + a Merkle `proof` per result) and
-  `argus query --verify` verifies each hit's inclusion proof client-side and re-ranks locally.
-  The verify-only core is [`argus-query::light`](../crates/argus-query/src/light.rs); the design
-  record is [docs/mobile.md](../docs/mobile.md). (Shapes B/C — native FFI / WASM — remain future work.)
+- Task: none in flight — last finished was **P6**: `argus-api`'s `GET /rewards` returns the
+  hoster's projected vs. settled earnings and health (uptime / PoSt pass-rate / slash), and
+  `argus hoster status` prints the same view from a terminal. Both render the shared
+  [`argus-econ::rewards`](../crates/argus-econ/src/rewards.rs) shape (`HosterRewards` /
+  `HosterHealth` / `HosterReport`), which keeps the projection labelled and separate from any
+  settled balance; self-hosted nodes settle nothing, so their earnings read as zero by design.
 - State: idle
-- Next action: **post-v1 P6 — hoster observability** (`/rewards` projected + settled earnings and
-  an uptime / PoSt pass-rate / slash summary, plus `argus hoster status`) per
-  [08-post-v1-priorities.md](08-post-v1-priorities.md). The in-repo v1 arc is done (`72 / 72`);
-  the auditor's sign-off remains out-of-band.
+- Next action: **post-v1 P7 — network hardening** (anti-eclipse bootstrapping / peer eviction /
+  Kademlia hardening, registration-PoW difficulty tuning, and transport-level connection/bandwidth
+  limits) per [08-post-v1-priorities.md](08-post-v1-priorities.md). The in-repo v1 arc is done
+  (`72 / 72`); the auditor's sign-off remains out-of-band.
 
 ### Audit gaps — status
 

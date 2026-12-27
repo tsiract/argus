@@ -6,6 +6,7 @@
 //! - `query`   run a search against the HTTP API and print the JSON result
 //! - `repute`  preview reputation math for a hypothetical hoster
 //! - `stake`   preview staking/slashing math for a given amount
+//! - `hoster`  read a live node's earnings and health (projected vs. settled)
 
 use std::time::Duration;
 
@@ -82,6 +83,23 @@ enum Command {
     },
     /// Print the genesis allocation (who holds what at epoch 0).
     Genesis,
+    /// Hoster operations, against a live node.
+    Hoster {
+        /// Hoster subcommand.
+        #[command(subcommand)]
+        command: HosterCommand,
+    },
+}
+
+/// Hoster subcommands.
+#[derive(Debug, Subcommand)]
+enum HosterCommand {
+    /// Show the node's earnings (projected vs. settled) and health.
+    Status {
+        /// API base URL of the node to inspect.
+        #[arg(long, default_value = "http://127.0.0.1:8080")]
+        api: String,
+    },
 }
 
 #[tokio::main]
@@ -104,6 +122,9 @@ async fn main() -> Result<()> {
         } => repute(availability, retrieval, latency_ms, faults),
         Command::Stake { obol } => stake(obol),
         Command::Genesis => genesis(),
+        Command::Hoster { command } => match command {
+            HosterCommand::Status { api } => hoster_status(&api).await,
+        },
     }
 }
 
@@ -472,6 +493,39 @@ fn genesis() -> Result<()> {
     Ok(())
 }
 
+/// Print the running node's hoster earnings and health (its `/rewards` view).
+///
+/// The numbers are the node's own — projected vs. settled earnings plus the
+/// uptime / PoSt pass-rate / slash summary — so an operator can check their
+/// standing from a terminal, with no browser. The projection is labelled by the
+/// node; this command never restates it as a balance.
+async fn hoster_status(api: &str) -> Result<()> {
+    let url = rewards_url(api);
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("argus-cli/", env!("CARGO_PKG_VERSION")))
+        .timeout(Duration::from_secs(15))
+        .build()?;
+    let response = client
+        .get(&url)
+        .send()
+        .await
+        .with_context(|| format!("request to {url} failed"))?;
+    let status = response.status();
+    let body = response.text().await?;
+    if !status.is_success() {
+        anyhow::bail!("rewards request failed: {status} — {body}");
+    }
+    let value: serde_json::Value = serde_json::from_str(&body)
+        .with_context(|| format!("node returned a non-JSON body: {body}"))?;
+    println!("{}", serde_json::to_string_pretty(&value)?);
+    Ok(())
+}
+
+/// Build the `/rewards` request URL for an API base address.
+fn rewards_url(api: &str) -> String {
+    format!("{}/rewards", api.trim_end_matches('/'))
+}
+
 /// Minimal percent-encoding for query values.
 fn urlencode(s: &str) -> String {
     s.bytes()
@@ -507,6 +561,19 @@ mod tests {
         assert_eq!(urlencode("spaced out"), "spaced+out");
         assert_eq!(urlencode("50%"), "50%25");
         assert_eq!(urlencode("ok-._~"), "ok-._~");
+    }
+
+    #[test]
+    fn builds_rewards_url() {
+        assert_eq!(
+            rewards_url("http://127.0.0.1:8080"),
+            "http://127.0.0.1:8080/rewards"
+        );
+        // A trailing slash on the API base is tolerated.
+        assert_eq!(
+            rewards_url("https://node.example/"),
+            "https://node.example/rewards"
+        );
     }
 
     /// `--verify` accepts a genuinely proved result set (built the same way the

@@ -61,8 +61,13 @@ NAS, or a Raspberry Pi can host — which is the point.
 2. **A multi-instance supervisor — shipped.** `argus-node supervise --config-dir <dir>` launches
    and monitors one child node per config file, optionally restarting the ones that exit
    ([below](#running-multiple-hosters-on-one-machine)).
-3. **An earnings & health view.** Uptime, PoSt pass rate, and slashes in one place — because
-   "why should I host?" is answered by a transparent number, and there is no UI for the money yet.
+3. **An earnings & health view — shipped.** Uptime, PoSt pass rate, and slashes in one place —
+   because "why should I host?" is answered by a transparent number. `argus-api`'s `GET /rewards`
+   returns the hoster's **projected vs. settled** earnings and health, and `argus hoster status`
+   prints the same view from a terminal. Both render the shared
+   [`argus-econ::rewards`](../crates/argus-econ/src/rewards.rs) shape, which keeps the projection
+   explicitly labelled — self-hosted nodes settle nothing, so their earnings read as zero by
+   design. (Live metered figures arrive with the daemon's serving loop, P8.)
 4. **One-command join.** A wizard that generates the key, stakes, and starts the node.
 5. **(Network, prerequisite — now shipped)** Discovery is implemented: seed multiaddrs, DNS
    seeds, and DHT provider records (`ShardId → peers`) all ship in `argus-net`, behind the

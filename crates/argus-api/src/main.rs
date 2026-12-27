@@ -17,6 +17,7 @@
 //! - `GET  /health`              liveness + protocol version + network identity
 //! - `GET  /stats`               index size (documents, terms, postings, sites, feeds)
 //! - `GET  /metrics`             runtime counters (requests, rate limits, cache, faults)
+//! - `GET  /rewards`             hoster earnings (projected vs. settled) + health
 //! - `GET  /search?q=&limit=`    rank a query against the local index
 //! - `POST /index`               index a page (raw `html`, or a `url` to fetch)
 //! - `POST /crawl`               fetch a URL, follow its links, index the pages
@@ -42,6 +43,7 @@ use argus_core::PROTOCOL_VERSION;
 use argus_core::crypto::{Hash, MerkleProof};
 use argus_core::merkle::MerkleTree;
 use argus_crawler::{FeedItem, FeedSubscription, Frontier, PageMeta, parse_feed};
+use argus_econ::{HosterHealth, HosterRewards, Rates};
 use argus_net::GenesisSpec;
 use argus_query::Component;
 use argus_query::light::result_leaf;
@@ -296,6 +298,33 @@ struct MetricsResponse {
     network_id: String,
 }
 
+/// `/rewards` response: what the hoster has earned and whether it is healthy.
+///
+/// The self-hosted `argus-api` earns nothing by design — it is a personal
+/// indexer, not a network participant — so `projected` and `settled` read as
+/// zero and `mode` says why. The projection is always labelled: an estimate
+/// that looked like a balance would mislead. On a network hoster these fields
+/// carry the metered figures once the settlement loop is live.
+#[derive(Debug, Serialize)]
+struct RewardsResponse {
+    /// Earning mode; `self-hosted` here (no settlement).
+    mode: &'static str,
+    /// Plain-language note on why the numbers read as they do.
+    note: &'static str,
+    /// The frozen rate card any projection is priced against.
+    rates: Rates,
+    /// Projected vs. settled earnings.
+    rewards: HosterRewards,
+    /// Uptime / PoSt pass-rate / slash health.
+    health: HosterHealth,
+    /// Protocol version.
+    protocol_version: u32,
+    /// Network (genesis) this node joined.
+    network: String,
+    /// Short hex identity of the joined network.
+    network_id: String,
+}
+
 /// Body for `/index`.
 #[derive(Debug, Deserialize)]
 struct IndexRequest {
@@ -449,6 +478,7 @@ async fn main() -> Result<()> {
         .route("/health", get(health))
         .route("/stats", get(stats))
         .route("/metrics", get(metrics))
+        .route("/rewards", get(rewards))
         .route("/search", get(search))
         .route("/index", post(index_doc))
         .route("/crawl", post(crawl))
@@ -475,9 +505,9 @@ async fn main() -> Result<()> {
 /// `Retry-After` header instead of reaching a handler. Every request is counted
 /// here too, so `/metrics` sees traffic whether or not it is shed.
 ///
-/// `/health` and `/metrics` are exempt: they are the observability surface, and
-/// a limiter that blocks an operator's own scrape is self-defeating. They are
-/// still counted in `requests_total`.
+/// `/health`, `/metrics`, and `/rewards` are exempt: they are the observability
+/// surface, and a limiter that blocks an operator's own scrape is self-defeating.
+/// They are still counted in `requests_total`.
 async fn rate_limit(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -485,7 +515,7 @@ async fn rate_limit(
     next: Next,
 ) -> Response {
     state.metrics.on_request();
-    let exempt = matches!(request.uri().path(), "/health" | "/metrics");
+    let exempt = matches!(request.uri().path(), "/health" | "/metrics" | "/rewards");
     if !exempt {
         let decision = {
             let mut limiter = state.limiter.lock().expect("rate limiter lock poisoned");
@@ -558,6 +588,31 @@ async fn metrics(State(state): State<AppState>) -> Json<MetricsResponse> {
         terms: s.terms,
         postings: s.postings,
         index_root: s.index_root,
+        protocol_version: PROTOCOL_VERSION,
+        network: state.genesis.name.clone(),
+        network_id: state.genesis.network_id.to_string(),
+    })
+}
+
+/// The hoster's earnings and health, for operators and the hosting story.
+///
+/// Reuses the shared [`argus_econ::rewards`] view so the HTTP surface and
+/// `argus hoster status` (CLI) report identical numbers. Self-hosted mode
+/// settles nothing, so earnings read as zero and the note says so on purpose —
+/// a projection must never be mistaken for a balance.
+async fn rewards(State(state): State<AppState>) -> Json<RewardsResponse> {
+    let counters = state.metrics.snapshot();
+    Json(RewardsResponse {
+        mode: "self-hosted",
+        note: "local mode settles no work: earnings are zero by design. The \
+               network earning path (PoSt-metered hosting) is priced by the rate \
+               card below and becomes live when the serving loop ships.",
+        rates: Rates::v1(),
+        rewards: HosterRewards::default(),
+        health: HosterHealth {
+            uptime_secs: counters.uptime_secs,
+            ..HosterHealth::default()
+        },
         protocol_version: PROTOCOL_VERSION,
         network: state.genesis.name.clone(),
         network_id: state.genesis.network_id.to_string(),
@@ -1123,5 +1178,31 @@ mod tests {
         let mut forged = light.clone();
         forged[0].score = 99.0;
         assert_eq!(verify_and_rank(root, &forged, &merkle).rejected, 1);
+    }
+
+    /// The `/rewards` view carries the frozen rate card and reads as healthy,
+    /// while being explicit that self-hosted mode settles nothing.
+    #[tokio::test]
+    async fn rewards_reports_the_rate_card_and_zero_settlement_for_self_hosting() {
+        let state = AppState {
+            engine: Arc::new(Mutex::new(LocalEngine::default())),
+            http: reqwest::Client::new(),
+            limiter: Arc::new(Mutex::new(RateLimiter::new(
+                0,
+                Duration::from_secs(60),
+                Instant::now(),
+            ))),
+            metrics: Arc::new(Metrics::new()),
+            robots: Arc::new(CrawlGate::new()),
+            genesis: Arc::new(GenesisSpec::local("argus-test")),
+        };
+
+        let Json(report) = rewards(State(state)).await;
+        assert_eq!(report.mode, "self-hosted");
+        assert_eq!(report.rates.storage_per_byte, Rates::v1().storage_per_byte);
+        assert_eq!(report.rewards.settled_total(), argus_econ::Obol::ZERO);
+        assert_eq!(report.rewards.projected_total(), argus_econ::Obol::ZERO);
+        assert!(report.health.is_healthy());
+        assert_eq!(report.network, "argus-test");
     }
 }

@@ -4,7 +4,7 @@
 > join** are next.
 
 Phases 01–07 are complete (`72 / 72`) and every tracked task is checked
-([00-roadmap.md](00-roadmap.md)). **P1–P5 have since shipped.** What remains is mostly
+([00-roadmap.md](00-roadmap.md)). **P1–P6 have since shipped.** What remains is mostly
 **connecting real machines** and **making hosting worth someone's disk** — plus a smaller set
 of protocol gaps the network surface exposes (P8). This plan takes the honest priority order
 and the hoster-attraction picture and works them into ordered, shippable slices.
@@ -152,11 +152,18 @@ flowchart LR
 - **Why now:** "why should I host?" is answered by a transparent earnings number.
 - **Deliverables:** an earnings + health view.
 - **Tasks:**
-  - [ ] `argus-api` — `/rewards` (projected + settled) and an uptime / PoSt pass-rate / slash
-    summary alongside the existing `/metrics`.
-  - [ ] `argus-cli` — `argus hoster status` for the same numbers without a browser.
+  - [x] `argus-api` — `/rewards` (projected + settled) and an uptime / PoSt pass-rate / slash
+    summary alongside the existing `/metrics`. The shared view lives in
+    [`argus-econ::rewards`](../crates/argus-econ/src/rewards.rs) (`HosterRewards` /
+    `HosterHealth` / `HosterReport`), so both surfaces report identical numbers.
+  - [x] `argus-cli` — `argus hoster status` for the same numbers without a browser.
 - **Done when:** an operator can see what they have earned and whether they are healthy.
-- **Risks:** estimates that mislead → label projected vs settled explicitly.
+- **Risks:** estimates that mislead → label projected vs settled explicitly. *(Addressed: the
+  view keeps `projected` and `settled` separate end to end and the self-hosted surface states in
+  a `note` that nothing is settled — a projection is never rendered as a balance.)*
+- **Shipped:** `argus-api`'s `/rewards` (exempt from rate limiting with `/health`/`/metrics`) and
+  `argus hoster status` both render [`argus_econ::rewards`](../crates/argus-econ/src/rewards.rs);
+  proven by `argus-api`'s `rewards_reports_the_rate_card_and_zero_settlement_for_self_hosting`.
 
 ### P7 — Network hardening
 

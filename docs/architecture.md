@@ -92,7 +92,10 @@ pub trait PeerNetwork {
   writes and a manifest, so the store survives a restart (and rebuilds itself from the blob
   tree if the manifest is lost).
 - [`erasure`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/erasure.rs)
-  splits a blob into `10 + 4` Reed–Solomon-style shards.
+  is a systematic **Reed–Solomon** code over GF(2⁸): `encode` splits a blob into
+  `10 + 4` shards (any `10` rebuild it), `reconstruct` recovers from any `data_shards`
+  survivors, and `place` spreads the shards across distinct hosters so no single loss
+  costs more than one fragment.
 - [`proofs`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/proofs.rs)
   implements `verify_retrieval`, `verify_storage_challenge`, `answer_storage_challenge`, and
   `replica_tag` — the enforcement core of the `Proof-of-*` family.

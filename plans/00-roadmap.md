@@ -29,12 +29,12 @@ reputation tuning.
 
 ## Current status
 
-**Overall: 66%** · Modules: 1 done / 7 total.
+**Overall: 68%** · Modules: 1 done / 7 total.
 
 | # | Module (journey step) | What the user does here | Status | % |
 |---|---|---|---|---|
 | 01 | Foundation | build the workspace; `argus status` | done | 77% |
-| 02 | Storage & `Proof-of-*` | host content; prove it persists / replicates / serves | in-progress | 80% |
+| 02 | Storage & `Proof-of-*` | host content; prove it persists / replicates / serves | in-progress | 90% |
 | 03 | Index & Crawl | crawl + index pages into a provable index | in-progress | 45% |
 | 04 | Query | search a node; get proven, ranked JSON | done | 100% |
 | 05 | Consensus & Economics | commit one epoch; settle OBOL; slash faults | in-progress | 58% |
@@ -42,7 +42,7 @@ reputation tuning.
 | 07 | Hardening / Mainnet | audited, frozen-parameter launch | pending | 0% |
 
 Formulas (stable for this project): **Module %** = checked tasks / total tasks in that phase's
-plan. **Overall %** = Σ checked / Σ total across phases 01–06 (`43 / 65`). Phase 07 has no task
+plan. **Overall %** = Σ checked / Σ total across phases 01–06 (`44 / 65`). Phase 07 has no task
 list yet.
 
 - **Skeleton (M0) — complete.** Workspace, crates, CI, Docker, Makefile, docs, white paper.
@@ -57,13 +57,13 @@ list yet.
 
 ## Current work
 
-- Module: 04 Query (complete). Earliest incomplete step is 02 Storage (80%).
-- Task: none in flight — last finished was the **on-disk store** (a crash-safe, durable CAS:
-  sharded blob tree, atomic temp+rename writes with fsync, a manifest, and rebuild-from-scan
-  recovery; `argus-storage/src/disk.rs`).
+- Module: 04 Query (complete). Earliest incomplete step is 02 Storage (90%).
+- Task: none in flight — last finished was **erasure integration** (a systematic
+  Reed–Solomon code over GF(2⁸): `encode`, `reconstruct` from any `10` of `14` shards,
+  and distinct-hoster `place`; `argus-storage/src/erasure.rs`).
 - State: idle
-- Next action: **Erasure integration** — store the `10+4` shards across distinct peers and
-  reconstruct a blob from any `10` of them, so losing hosters does not lose data
+- Next action: **Fuzz/adversarial tests** — deleted-block, partial-block, shared-tag, and
+  stale-nonce attacks each caught with a slash and no false positives on an honest hoster
   (`argus-storage`).
 
 ## Definition of done (project)

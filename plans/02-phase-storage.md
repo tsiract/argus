@@ -3,8 +3,8 @@
 **Goal:** a hoster can durably store content, prove it persists, prove it made N distinct
 replicas, and prove it served bytes — with a deterministic slash path for each lie.
 
-**Status:** primitives present; PoSt sweep, PoRep sealing, PoR settlement, and the durable
-on-disk store wired and tested; erasure placement and the adversarial test suite remain.
+**Status:** primitives present; PoSt sweep, PoRep sealing, PoR settlement, the durable
+on-disk store, and erasure placement wired and tested; the adversarial test suite remains.
 
 ## Deliverables
 
@@ -18,7 +18,7 @@ on-disk store wired and tested; erasure placement and the adversarial test suite
 
 - [x] `capacity.rs` — `admit(bytes) -> Result<()>`, `CapacityExceeded` on overflow.
 - [x] `cas.rs` — `ContentStore` with hash-verified reads.
-- [x] `erasure.rs` — `ErasureConfig {10,4}`, `split_even`, `xor_parity`, `shard_hashes`.
+- [x] `erasure.rs` — `ErasureConfig {10,4}`, `encode`, `reconstruct`, `place`, `shard_hashes`.
 - [x] `proofs.rs` — `verify_retrieval`, `verify_storage_challenge`, `replica_tag`.
 - [x] **PoSt loop:** epoch tick → emit `Challenge` → collect `ChallengeResponse` →
       verify → emit `Meter::StorageProven` or schedule slash.
@@ -26,7 +26,9 @@ on-disk store wired and tested; erasure placement and the adversarial test suite
 - [x] **PoR settlement:** consumer confirmation path → `Meter::RetrievalServed`.
 - [x] **On-disk layout:** replace in-memory `BTreeMap` CAS with a real store (file + index),
       with crash-safe writes and a manifest.
-- [ ] **Erasure integration:** store `10+4` shards across distinct peers; reconstruct.
+- [x] **Erasure integration:** systematic Reed–Solomon over GF(2⁸) — encode a blob into
+      `10+4` shards, `place` them on distinct hosters, and `reconstruct` the blob from any
+      `10` survivors (tested exhaustively over all loss patterns).
 - [ ] Fuzz/adversarial tests: deleted-block, partial-block, shared-tag, stale-nonce.
 
 ## Definition of done

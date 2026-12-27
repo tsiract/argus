@@ -138,6 +138,7 @@ is needed.
 | Integrity of returned data | **Strong** — content-addressed + Merkle-verified end to end |
 | Storage-fraud detection | **Strong** — PoSt sweep catches deletion, forgery, silence (tested) |
 | Replication-inflation detection | **Present** — PoRep shared-tag detection (tested) |
+| Erasure durability | **Present** — systematic Reed–Solomon `10+4`; rebuilds from any `10` of `14` (tested) |
 | Ranking manipulation resistance | **Partial** — client re-ranks, but trust/quality not yet on the wire |
 | Sybil resistance | **Partial** — stake-gated; PoW identity ticket not implemented |
 | Byzantine consensus safety | **Prototype** — quorum math exists; no BFT protocol, no seed generation |
@@ -167,11 +168,8 @@ Ordered roughly by security impact:
    ([lib.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-consensus/src/lib.rs)).
 5. **libp2p transport** — `PeerNetwork` is a mock; the real backend returns `FeatureDisabled`.
 6. **PoC verifier** — proof-of-crawl is spec + wire type only.
-7. **Erasure** — single-XOR parity, not real Reed–Solomon; cannot survive multiple losses
-   ([erasure.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/erasure.rs)).
-8. **DoS surface** — no request-rate limiting.
-9. **Query privacy** — queries are not yet blinded/oblivious.
-10. **On-disk store** — CAS is in-memory; no crash-safe persistence yet.
+7. **DoS surface** — no request-rate limiting.
+8. **Query privacy** — queries are not yet blinded/oblivious.
 
 The backlog tracks these in [plans/07-backlog.md](../plans/07-backlog.md); an external audit
 and fuzzing are gated before mainnet.

@@ -48,6 +48,11 @@ pub enum ArgusError {
         available: u64,
     },
 
+    /// Erasure coding failed: an invalid layout, or too few shards gathered to
+    /// rebuild the original blob.
+    #[error("erasure: {0}")]
+    Erasure(String),
+
     /// A peer submitted a claim (storage/retrieval/crawl) that could not be
     /// proven, so it is treated as a provable fault for slashing purposes.
     #[error("unproven claim from {peer}: {claim}")]

@@ -145,6 +145,7 @@ is needed.
 | Identity authentication | **Weak** — signatures not implemented or verified |
 | Fault enforcement (slashing) | **Not wired** — detection exists, execution does not |
 | Transport security | **Mock only** — libp2p is a stub |
+| DoS / abuse resistance | **Partial** — per-client fixed-window rate limiting on `argus-api` (`429` + `Retry-After`); no p2p-transport limits yet |
 
 **Bottom line:** the *verification* core is genuinely strong — data integrity and the
 storage proofs are real, tested, and reduce cheating to a falsifiable statement. The
@@ -168,7 +169,9 @@ Ordered roughly by security impact:
    ([lib.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-consensus/src/lib.rs)).
 5. **libp2p transport** — `PeerNetwork` is a mock; the real backend returns `FeatureDisabled`.
 6. **PoC verifier** — proof-of-crawl is spec + wire type only.
-7. **DoS surface** — no request-rate limiting.
+7. **DoS surface** — the `argus-api` HTTP surface is rate-limited per client
+   ([ratelimit.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-api/src/ratelimit.rs)),
+   but the p2p transport has no connection/bandwidth limits yet.
 8. **Query privacy** — queries are not yet blinded/oblivious.
 
 The backlog tracks these in [plans/07-backlog.md](../plans/07-backlog.md); an external audit

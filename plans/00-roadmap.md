@@ -29,7 +29,7 @@ reputation tuning.
 
 ## Current status
 
-**Overall: 100%** · Modules: 6 done / 7 total.
+**Overall: 92%** · Modules: 6 done / 7 total.
 
 | # | Module (journey step) | What the user does here | Status | % |
 |---|---|---|---|---|
@@ -39,11 +39,10 @@ reputation tuning.
 | 04 | Query | search a node; get proven, ranked JSON | done | 100% |
 | 05 | Consensus & Economics | commit one epoch; settle OBOL; slash faults | done | 100% |
 | 06 | Reputation & Bootstrap | capture-resistant selection; Genesis→Growth→Mature | done | 100% |
-| 07 | Hardening / Mainnet | audited, frozen-parameter launch | pending | 0% |
+| 07 | Hardening / Mainnet | audited, frozen-parameter launch | in progress | 14% |
 
 Formulas (stable for this project): **Module %** = checked tasks / total tasks in that phase's
-plan. **Overall %** = Σ checked / Σ total across phases 01–06 (`65 / 65`). Phase 07 has no task
-list yet.
+plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`66 / 72`).
 
 - **Skeleton (M0) — complete.** Workspace, crates, CI, Docker, Makefile, docs, white paper.
 - **Local storage (M1) — complete.** Capacity guard, hash-verified CAS (in-memory + on-disk),
@@ -70,21 +69,22 @@ list yet.
   persists (`ReputationBook`), and the adversarial suite (`argus-consensus/tests/adversarial.rs`)
   shows sub-⅓ coalitions never capture a committee, link farms cannot move the top result, and
   slashing nets out an attack.
-- **M6–M7 — not started.** libp2p transport and the multi-node testnet join the tested pieces;
-  harden, audit, freeze params, launch.
+- **M6–M7 — in progress.** Phase 07 (**Hardening / Mainnet**) has begun: the API's per-client
+  rate limiter landed and is tested. libp2p transport and the multi-node testnet still join the
+  tested pieces; then harden, audit, freeze params, launch.
 
 ## Current work
 
-- Module: **06 Reputation & Bootstrap — done.** Phases 01–06 are all complete; the roadmap reads
-  **100% (65 / 65)** across phases 01–06.
-- Task: none in flight — last finished was the **adversarial simulation**
-  (sub-⅓ coalition capture bound, link-farm can't move the top result, slashing nets out an
-  attack; `argus-consensus/tests/adversarial.rs`), alongside the Phase 01 close-out items
-  (concrete Ed25519, config file + env merge, `#![deny(missing_docs)]`).
+- Module: **07 Hardening / Mainnet — in progress.** Phases 01–06 are complete; Phase 07's first
+  slice (API abuse resistance) has landed.
+- Task: none in flight — last finished was **slice 1, per-client rate limiting on `argus-api`**
+  (fixed-window limiter, `429` + `Retry-After`, bounded state so the limiter itself can't be
+  memory-amplified; `argus-api/src/ratelimit.rs`).
 - State: idle
-- Next action: **Phase 07 (Hardening / Mainnet)** — no task list exists yet. The next unit is to
-  author `plans/07-phase-hardening.md` (libp2p transport cutover, multi-node testnet cluster,
-  frozen-parameter review against the white paper, audit prep), then execute it.
+- Next action: **Phase 07 slice 2 — cross-node determinism.** Assert `select_committee` and the
+  combined rank are byte-identical on independently-built nodes for a fixed seed
+  (`argus-reputation` + `argus-query` integration tests), then the fuzzing, observability, devnet,
+  frozen-parameter, and audit slices.
 
 ## Definition of done (project)
 

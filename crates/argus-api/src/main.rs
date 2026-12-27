@@ -27,6 +27,7 @@
 //! opening the bind address in a browser gives you a Google-style search page.
 
 mod engine;
+mod ratelimit;
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -36,13 +37,15 @@ use anyhow::Result;
 use argus_core::PROTOCOL_VERSION;
 use argus_crawler::{FeedItem, FeedSubscription, parse_feed};
 use argus_query::Component;
-use axum::extract::{Query as AxumQuery, State};
-use axum::http::StatusCode;
+use axum::extract::{ConnectInfo, Query as AxumQuery, Request, State};
+use axum::http::{HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use clap::Parser;
 use engine::{LocalEngine, origin_of, parse_feed_kind};
+use ratelimit::{Decision, RateLimiter};
 use serde::{Deserialize, Serialize};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
@@ -58,13 +61,23 @@ struct Cli {
     /// Directory holding the UI assets (`index.html`, `styles.css`, `app.js`).
     #[arg(long, env = "ARGUS_WEB_DIR", default_value = "web")]
     web_dir: String,
+
+    /// Requests allowed per client per window. `0` disables rate limiting.
+    #[arg(long, env = "ARGUS_RATE_LIMIT", default_value_t = 300)]
+    rate_limit: u32,
+
+    /// Rate-limit window, in seconds.
+    #[arg(long, env = "ARGUS_RATE_WINDOW_SECS", default_value_t = 60)]
+    rate_window_secs: u64,
 }
 
-/// Shared server state: the single local engine plus an outbound HTTP client.
+/// Shared server state: the single local engine, an outbound HTTP client, and
+/// the per-client rate limiter guarding the whole surface.
 #[derive(Clone)]
 struct AppState {
     engine: Arc<Mutex<LocalEngine>>,
     http: reqwest::Client,
+    limiter: Arc<Mutex<RateLimiter>>,
 }
 
 /// A JSON error body with an HTTP status.
@@ -282,9 +295,25 @@ async fn main() -> Result<()> {
         .timeout(Duration::from_secs(20))
         .build()?;
 
+    let limiter = RateLimiter::new(
+        cli.rate_limit,
+        Duration::from_secs(cli.rate_window_secs),
+        Instant::now(),
+    );
+    if limiter.enabled() {
+        tracing::info!(
+            per_client = cli.rate_limit,
+            window_secs = cli.rate_window_secs,
+            "rate limiting enabled"
+        );
+    } else {
+        tracing::warn!("rate limiting disabled (`--rate-limit 0`)");
+    }
+
     let state = AppState {
         engine: Arc::new(Mutex::new(LocalEngine::default())),
         http,
+        limiter: Arc::new(Mutex::new(limiter)),
     };
 
     let index_html = std::path::Path::new(&cli.web_dir).join("index.html");
@@ -298,6 +327,7 @@ async fn main() -> Result<()> {
         .route("/crawl", post(crawl))
         .route("/feeds", get(list_feeds).post(subscribe_feed))
         .route("/feeds/poll", post(poll_feeds))
+        .layer(middleware::from_fn_with_state(state.clone(), rate_limit))
         .layer(TraceLayer::new_for_http())
         .fallback_service(static_files)
         .with_state(state);
@@ -305,8 +335,43 @@ async fn main() -> Result<()> {
     let addr: SocketAddr = cli.bind.parse()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, web_dir = %cli.web_dir, "argus-api: local search engine ready");
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
     Ok(())
+}
+
+/// Per-client rate-limit middleware: the request's source address is checked
+/// against the shared [`RateLimiter`]; an over-budget client gets `429` with a
+/// `Retry-After` header instead of reaching a handler.
+async fn rate_limit(
+    State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let decision = {
+        let mut limiter = state.limiter.lock().expect("rate limiter lock poisoned");
+        limiter.check(addr.ip(), Instant::now())
+    };
+    if let Decision::Deny { retry_after } = decision {
+        let secs = retry_after.as_secs().max(1);
+        let mut response = (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(serde_json::json!({
+                "error": "rate limit exceeded",
+                "retry_after": secs,
+            })),
+        )
+            .into_response();
+        response
+            .headers_mut()
+            .insert(axum::http::header::RETRY_AFTER, HeaderValue::from(secs));
+        return response;
+    }
+    next.run(request).await
 }
 
 /// Liveness probe.

@@ -1,0 +1,56 @@
+# Phase 07 — Hardening / Mainnet
+
+**Goal:** close the abuse, agreement, and observability gaps that stand between a
+working single node and a public, multi-operator network — so the frontier the
+[security scorecard](../docs/security.md#7-how-secured-is-argus-today--the-honest-scorecard)
+calls *"verifiable-storage research prototype"* becomes one that is safe to run.
+
+**Status:** in progress — slice 1 (**API abuse resistance**) landed and tested.
+
+## Deliverables
+
+- Per-client request rate limiting at the API (the "DoS surface" gap).
+- A cross-node **determinism guarantee**: committee selection and ranking are
+  byte-identical on independent nodes for a fixed committed seed.
+- A fuzzing harness over the untrusted-input boundaries (wire decode, Merkle
+  verify, ledger arithmetic).
+- Observability: a metrics surface and an `argus doctor` self-check.
+- A one-command **local devnet** (N nodes, one shared genesis).
+- **Frozen parameters** reconciled with the white paper.
+- An **external audit** gate before mainnet (out-of-band).
+
+## Tasks
+
+- [x] **API abuse resistance:** per-client fixed-window rate limiting on
+  `argus-api` (429 + `Retry-After`, bounded state so the limiter itself can't be
+  memory-amplified) — `argus-api/src/ratelimit.rs`.
+- [ ] **Cross-node determinism:** assert `select_committee` and the combined rank
+  are identical across independently-built nodes for a fixed seed
+  (`argus-reputation` + `argus-query` integration tests).
+- [ ] **Fuzzing:** `cargo-fuzz` targets for wire decoding, Merkle verification,
+  and ledger arithmetic; each must fail closed, never panic.
+- [ ] **Observability:** a metrics endpoint (requests, hits, cache, faults) and
+  an `argus doctor` command that verifies store/index/`PeerNetwork` wiring.
+- [ ] **Local devnet:** one command (or compose profile) to spin N nodes with a
+  shared genesis and a scripted query across them.
+- [ ] **Frozen parameters:** reconcile every protocol constant in code with the
+  white paper; freeze and document the v1 set.
+- [ ] **External audit:** schedule an independent review of the proof and
+  consensus layers before mainnet (out-of-band gate).
+
+## Definition of done
+
+The scorecard's *Transport*, *DoS*, and *Identity* rows no longer read "Mock" /
+"no rate limiting" / "not wired"; two independently-run nodes produce identical
+committee and ranking output for the same seed; the untrusted-input fuzz targets
+run clean; and the white paper's parameters match the shipped constants.
+
+## Risks
+
+| Risk | Mitigation |
+|---|---|
+| Rate limiting breaks legitimate UI bursts | generous default ceiling + a `0` = disabled knob |
+| Determinism drifts across platforms (float/RNG) | fixed seed + committed test vectors; assert in CI |
+| Fuzzing finds a panic late | run continuously; failures are release blockers |
+| Scope creep into a full BFT/transport rewrite | keep each slice small and independently shippable |
+| Audit is external and slow | freeze code early; audit is a gate, not a task in the loop |

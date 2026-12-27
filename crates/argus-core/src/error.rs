@@ -67,6 +67,12 @@ pub enum ArgusError {
     #[error("network not ready: {0}")]
     NotReady(String),
 
+    /// A peer's connection handshake was rejected: a bad signature, an
+    /// identity that does not match its key, or a message bound to a different
+    /// connection. The connection must be dropped before any payload is trusted.
+    #[error("handshake rejected: {0}")]
+    Handshake(String),
+
     /// A requested protocol feature is not enabled in this build.
     #[error("feature disabled: {0}")]
     FeatureDisabled(&'static str),

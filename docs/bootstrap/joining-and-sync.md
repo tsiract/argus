@@ -75,6 +75,29 @@ already in the DHT would keep the network alive.
 > DHT/gossipsub specifics live only in the (opt-in) `libp2p` backend. See
 > [`plans/06-phase-reputation-bootstrap.md`](../../plans/06-phase-reputation-bootstrap.md).
 
+### 2.4 The signed handshake (BitTorrent-style)
+
+Once a peer's address is known, Argus connects the way BitTorrent does — dial,
+exchange a preamble, verify you are in the *same* set, then talk — but with a
+crypto identity that closes BT's two gaps (spoofable `peer_id`, unauthenticated
+messages). The preamble is [`Handshake`](../../crates/argus-net/src/handshake.rs),
+a signature-verified adaptation of BT's 68-byte wire handshake:
+
+| BitTorrent | Argus | Note |
+|---|---|---|
+| `pstr` (`"BitTorrent protocol"`) | `HANDSHAKE_MAGIC` (`"argus/1"`) | protocol tag, versioned with `PROTOCOL_VERSION` |
+| `info_hash` (the swarm) | `network_id` | same network or drop — the gate |
+| `peer_id` (self-declared) | `public_key` → `node_id` | identity is the **hash of a key**, not a name |
+| reserved bits | `transport_binding` | binds the identity to **this** connection |
+
+The peer signs a digest binding `network_id ‖ public_key ‖ nonce ‖ transport_binding`;
+a verifier recovers the key, checks the network, checks the connection binding, and
+verifies the signature — all **before any payload is trusted**. Replay onto another
+connection fails (the binding differs), a foreign network is rejected up front (the
+same rule as §1), and a forged key fails the signature. This is the wire-level
+enforcement of the identity §1 describes; it needs no libp2p dependency, so it is
+built and tested with the rest of the workspace.
+
 ## 3. Initial sync — "how do I download the search data?"
 
 A new node never downloads the whole index. It does a **snapshot sync**, analogous to
@@ -139,6 +162,72 @@ So "everyone stores such information" is replaced by **"the network stores it; e
 stores a verifiable piece."** Erasure coding (`10+4`, see
 [erasure.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/erasure.rs))
 means a shard survives node loss without needing full copies everywhere.
+
+### 4.2 Retention — what happens to pages nobody searches for?
+
+A fair question: should the network *expire* content that gets few hits (a TTL or an
+LRU for "cold" pages)? The honest answer is **no central TTL** — and that is a
+deliberate P2P decision, not an omission. Here is where it actually stands today and
+why retention belongs to economics, not a clock.
+
+**What exists today.**
+
+| Mechanism | File | What it does | Retention? |
+|---|---|---|---|
+| `CapacityGuard` | [capacity.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/capacity.rs) | a full hoster **refuses new writes** (`CapacityExceeded`) | a *back-pressure* valve, **not** eviction — nothing is ever deleted |
+| Reputation decay | [book.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-reputation/src/book.rs) | `DEFAULT_DECAY = 0.9` per epoch | decays a node's *score*, not its *data* |
+| Erasure (`10+4`) | [erasure.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/erasure.rs) | a blob survives losing any `parity` fraction of hosters | makes dropping *safe*, not forced |
+| Edge pruning (planned) | [plans/03-phase-index-crawl.md](file:///Users/daisoncarino/Projects/p2p-search/plans/03-phase-index-crawl.md#L59) | cap link-graph edges per doc; prune by trust | bounds the **link graph**, not the document |
+
+There is **no document/TTL retention policy in the code** — by design.
+
+**Why a central TTL is the wrong tool for a P2P index.**
+
+- **No one owns the clock.** A page is not "on" one node; it is a content-addressed blob
+  held by whoever chose to hold it, plus erasure fragments elsewhere. No node can
+  unilaterally expire a blob another node still wants — and shouldn't be able to.
+- **Content addressing already makes dropping safe.** A page is named by its BLAKE3
+  hash, so any node that *does* keep it keeps it correctly, and a joiner verifies
+  whatever it pulls against the root. Low demand therefore needs **fewer replicas**, not
+  zero — a drop is a re-replication hint, not a data loss.
+- **"Few hits" is the wrong signal to act on.** A freshly crawled page has no hits yet
+  and would be expired before anyone could ever find it — a TTL punishes exactly the
+  long-tail content a decentralized search engine exists to keep reachable. Hit count is
+  also gameable (fake traffic to evict a rival's page).
+
+**What to use instead (the P2P answer).**
+
+Retention is left to the peers' own incentives, which is how BitTorrent keeps rare
+torrents alive without a central authority:
+
+1. **Economic retention.** Hoster score is a function of proven storage, not popularity.
+   A node that wants a page kept **pays to keep it** (staking / metered
+   [`Meter::StorageProven`]), and a node that drops a shard it was paid to hold is
+   slashed via the PoSt sweep ([post.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/post.rs)).
+   Cold content survives where someone values it; hot content is over-replicated because
+   many peers earn on it.
+2. **Replication from demand.** Hot terms get more hosters (the planned *shard splitting
+   for hot terms*, [plans/07-backlog.md](file:///Users/daisoncarino/Projects/p2p-search/plans/07-backlog.md#L28));
+   cold shards shrink toward the erasure minimum and are rebuilt from parity when demand
+   returns.
+3. **Reputation, not eviction.** A node that habitually drops what it committed to loses
+   score and routing weight — the penalty is *never chosen for data again*, rather than
+   *deleted from the network*.
+4. **Back-pressure over deletion.** `CapacityGuard` already makes a full node say "I'm
+   useless right now" instead of silently evicting; the fix is more hosters, not data
+   loss.
+
+**The design rule, stated once:** *the network retains what peers are willing to store and
+pay for; it does not expire what nobody has chosen to drop.* If demand for a page truly
+falls to zero across every peer that holds it, the page fades because *no one is seeding
+it* — the same graceful decay as a torrent with no seeders — not because a clock told it
+to.
+
+**Open decision (tracked).** Whether the protocol should ever *offer* an opt-in
+"ephemeral" tier (a document a crawler marks as low-value, held without storage reward) is
+an open economic question, not a code gap — it belongs with the metering/price design in
+[plans/05-phase-consensus-econ.md](file:///Users/daisoncarino/Projects/p2p-search/plans/05-phase-consensus-econ.md#L27)
+(`MeterBook` / `Rates`).
 
 ## 5. How new websites get (re)crawled
 

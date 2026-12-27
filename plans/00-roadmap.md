@@ -29,27 +29,27 @@ reputation tuning.
 
 ## Current status
 
-**Overall: 55%** · Modules: 0 done / 7 total.
+**Overall: 57%** · Modules: 0 done / 7 total.
 
 | # | Module (journey step) | What the user does here | Status | % |
 |---|---|---|---|---|
 | 01 | Foundation | build the workspace; `argus status` | done | 77% |
 | 02 | Storage & `Proof-of-*` | host content; prove it persists / replicates / serves | in-progress | 40% |
 | 03 | Index & Crawl | crawl + index pages into a provable index | in-progress | 45% |
-| 04 | Query | search a node; get proven, ranked JSON | in-progress | 80% |
+| 04 | Query | search a node; get proven, ranked JSON | in-progress | 90% |
 | 05 | Consensus & Economics | commit one epoch; settle OBOL; slash faults | in-progress | 50% |
 | 06 | Reputation & Bootstrap | capture-resistant selection; Genesis→Growth→Mature | in-progress | 33% |
 | 07 | Hardening / Mainnet | audited, frozen-parameter launch | pending | 0% |
 
 Formulas (stable for this project): **Module %** = checked tasks / total tasks in that phase's
-plan. **Overall %** = Σ checked / Σ total across phases 01–06 (`36 / 65`). Phase 07 has no task
+plan. **Overall %** = Σ checked / Σ total across phases 01–06 (`37 / 65`). Phase 07 has no task
 list yet.
 
 - **Skeleton (M0) — complete.** Workspace, crates, CI, Docker, Makefile, docs, white paper.
 - **Query loop (M3) — wired.** Scatter → verify → re-rank runs end-to-end over `MockNetwork`
   (tests in `argus-query`, observable in `argus-node`'s boot `demo_query`); the content-anchored
-  `Trust(d)` term lives in the local engine, and `argus-cli query` issues the real HTTP request.
-  Caching and latency tuning remain.
+  `Trust(d)` term lives in the local engine, `argus-cli query` issues the real HTTP request, and
+  the engine memoizes responses per `(query, limit, index_root)`. Latency tuning remains.
 - **M1, M2, M4, M5 — scaffolds present.** Every crate has tested primitives; the remaining
   work is the libp2p transport and the service loops that join them.
 - **M6–M7 — not started.**
@@ -57,9 +57,10 @@ list yet.
 ## Current work
 
 - Module: 04 Query
-- Task: none in flight — last finished was `argus-cli query` (real HTTP call + JSON output).
+- Task: none in flight — last finished was **Caching** (per-`(query, limit, index_root)`
+  response cache in the local engine).
 - State: idle
-- Next action: **Caching** — per-(query, epoch) response cache keyed by `index_root`.
+- Next action: **Latency budget** — parallel scatter, early cutoff, `k` tuning.
 
 ## Definition of done (project)
 

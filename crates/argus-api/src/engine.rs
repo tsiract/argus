@@ -16,6 +16,10 @@
 //!
 //! Feeds are followed per site through [`argus_crawler::feed::FeedScheduler`],
 //! so a local engine stays current without blind re-crawling.
+//!
+//! Ranked responses are **memoized** per `(query, limit, index root)`. The index
+//! root is a Merkle commitment over the whole index, so any re-index changes it
+//! and retires the stale entry automatically — there is no explicit flush.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -29,6 +33,17 @@ use argus_query::{
     Component, OptimizationConfig, SiteBook, SiteProfile, SiteSignals, TrustConfig, TrustGraph,
     TrustScores, combined_score, effective_quality, score_optimization,
 };
+
+/// Upper bound on cached responses. When full the cache is cleared before the
+/// next insert, so it can never grow without bound under a flood of distinct
+/// queries.
+const CACHE_CAPACITY: usize = 1024;
+
+/// A cache identity: the canonicalized query, the result cap, and the index
+/// root the answer was computed against. Folding the root in means a mutation
+/// changes every key at once — stale responses become unreachable, not just
+/// invalid.
+type ResponseKey = (String, usize, Hash);
 
 /// A document held by the local engine.
 pub(crate) struct LocalDoc {
@@ -107,7 +122,7 @@ pub(crate) struct LocalHit {
 }
 
 /// A snapshot of engine size, for `/stats`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct EngineStats {
     /// Indexed documents.
     pub(crate) documents: usize,
@@ -119,6 +134,13 @@ pub(crate) struct EngineStats {
     pub(crate) feeds: usize,
     /// Distinct sites tracked.
     pub(crate) sites: usize,
+    /// Hex Merkle root committing the whole index — the identity cached
+    /// responses are pinned to.
+    pub(crate) index_root: String,
+    /// Responses served from the cache since start.
+    pub(crate) cache_hits: u64,
+    /// Queries ranked from scratch since start.
+    pub(crate) cache_misses: u64,
 }
 
 /// The single-node engine.
@@ -131,6 +153,18 @@ pub(crate) struct LocalEngine {
     optimization: OptimizationConfig,
     sites: SiteBook,
     feeds: FeedScheduler,
+    /// Monotonic counter bumped on every index mutation. It guards
+    /// [`LocalEngine::index_root`]'s memo so the commitment is recomputed only
+    /// after the index actually changes.
+    epoch: u64,
+    /// Memoized index commitment: `(epoch, root)`.
+    root_memo: Option<(u64, Hash)>,
+    /// Ranked responses keyed by `(query, limit, index_root)`.
+    cache: BTreeMap<ResponseKey, Vec<LocalHit>>,
+    /// Responses served from the cache since start.
+    cache_hits: u64,
+    /// Queries ranked from scratch since start.
+    cache_misses: u64,
 }
 
 impl Default for LocalEngine {
@@ -151,6 +185,11 @@ impl LocalEngine {
             optimization: OptimizationConfig::default(),
             sites: SiteBook::new(),
             feeds: FeedScheduler::new(policy),
+            epoch: 0,
+            root_memo: None,
+            cache: BTreeMap::new(),
+            cache_hits: 0,
+            cache_misses: 0,
         }
     }
 
@@ -282,6 +321,8 @@ impl LocalEngine {
         self.by_url.insert(url.to_owned(), doc_id);
         self.sites
             .observe(&origin_of(url), quality, signals.feed, signals.https);
+        // The index changed: retire the memoized root and every cached response.
+        self.touch();
         IndexOutcome::Indexed
     }
 
@@ -298,23 +339,48 @@ impl LocalEngine {
         }
     }
 
-    /// Rank documents for `query`.
+    /// Rank documents for `query`, serving a memoized response when possible.
     ///
-    /// BM25 is normalized across the candidate set, then blended with the site's
-    /// optimization term and a content-anchored trust term. Trust is recomputed
-    /// from the current link graph on every query — a pure function of the
-    /// committed index — so it reflects exactly the documents now held.
-    pub(crate) fn search(&self, query: &str, limit: usize) -> Vec<LocalHit> {
+    /// The response is keyed by the canonicalized query, the result cap, and the
+    /// current [`LocalEngine::index_root`]. A repeated query against an
+    /// unchanged index therefore returns the identical ranked list without
+    /// recomputing BM25 or the trust graph; any re-index changes the root and
+    /// makes every earlier key unreachable, so a stale response can never be
+    /// served.
+    pub(crate) fn search(&mut self, query: &str, limit: usize) -> Vec<LocalHit> {
         let terms = normalize_terms(query);
         if terms.is_empty() || self.docs.is_empty() {
             return Vec::new();
         }
+        let key = (canonical_query(&terms), limit, self.index_root());
+        if let Some(cached) = self.cache.get(&key) {
+            let hits = cached.clone();
+            self.cache_hits = self.cache_hits.saturating_add(1);
+            return hits;
+        }
+        self.cache_misses = self.cache_misses.saturating_add(1);
+
+        let hits = self.rank_hits(&terms, limit);
+        if self.cache.len() >= CACHE_CAPACITY {
+            self.cache.clear();
+        }
+        self.cache.insert(key, hits.clone());
+        hits
+    }
+
+    /// Compute the ranked result list from scratch (the cache-miss path).
+    ///
+    /// BM25 is normalized across the candidate set, then blended with the site's
+    /// optimization term and a content-anchored trust term. Trust is recomputed
+    /// from the current link graph — a pure function of the committed index — so
+    /// it reflects exactly the documents now held.
+    fn rank_hits(&self, terms: &[(String, Vec<u32>)], limit: usize) -> Vec<LocalHit> {
         let n = self.docs.len() as f32;
         let avg_len = self.avg_len();
         let trust = self.trust_scores();
 
         let mut text: BTreeMap<DocId, f32> = BTreeMap::new();
-        for (term, _) in &terms {
+        for (term, _) in terms {
             let postings = self.inverted.lookup(TermHash::of(term));
             let df = postings.len() as f32;
             for posting in postings {
@@ -375,6 +441,29 @@ impl LocalEngine {
         });
         hits.truncate(limit);
         hits
+    }
+
+    /// A commitment to the current index contents: the Merkle root over every
+    /// term's postings ([`InvertedIndex::shard_root`]).
+    ///
+    /// This is the identity a cached response is pinned to. It is memoized per
+    /// [`LocalEngine::epoch`], so it is recomputed only after the index changes
+    /// — never per query.
+    fn index_root(&mut self) -> Hash {
+        if let Some((epoch, root)) = self.root_memo
+            && epoch == self.epoch
+        {
+            return root;
+        }
+        let root = self.inverted.shard_root();
+        self.root_memo = Some((self.epoch, root));
+        root
+    }
+
+    /// Mark the index as changed: advance the epoch so the memoized root and
+    /// every cached response (all keyed by an older root) no longer match.
+    fn touch(&mut self) {
+        self.epoch = self.epoch.saturating_add(1);
     }
 
     /// Recompute content-anchored trust over the current link graph.
@@ -449,13 +538,17 @@ impl LocalEngine {
     }
 
     /// Index size snapshot.
-    pub(crate) fn stats(&self) -> EngineStats {
+    pub(crate) fn stats(&mut self) -> EngineStats {
+        let index_root = self.index_root().to_string();
         EngineStats {
             documents: self.docs.len(),
             terms: self.inverted.term_count(),
             postings: self.inverted.posting_count(),
             feeds: self.feeds.len(),
             sites: self.sites.len(),
+            index_root,
+            cache_hits: self.cache_hits,
+            cache_misses: self.cache_misses,
         }
     }
 
@@ -543,6 +636,18 @@ pub(crate) fn origin_of(url: &str) -> String {
     };
     let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
     format!("{scheme}://{host}")
+}
+
+/// The canonical form of a query's normalized terms, used as the cache key.
+///
+/// Two raw queries that normalize to the same term sequence share one cache
+/// entry, so casing and punctuation differences do not fragment the cache.
+fn canonical_query(terms: &[(String, Vec<u32>)]) -> String {
+    terms
+        .iter()
+        .map(|(term, _)| term.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Parse a feed-kind string from user input.
@@ -840,6 +945,48 @@ mod tests {
         assert_eq!(solo.trust, 0.0);
         assert!(target.score > solo.score);
         assert_eq!(hits[0].url, "https://target.example/page");
+    }
+
+    #[test]
+    fn caches_repeated_queries_until_the_index_changes() {
+        let mut engine = LocalEngine::default();
+        engine.index_page(
+            "https://a.example/rust",
+            &page("Rust", "systems", "rust rust ownership"),
+            0,
+            None,
+        );
+
+        let first = engine.search("rust", 10);
+        assert_eq!(engine.stats().cache_misses, 1);
+        assert_eq!(engine.stats().cache_hits, 0);
+
+        // Same query, unchanged index → the identical answer, from cache.
+        let second = engine.search("rust", 10);
+        assert_eq!(engine.stats().cache_hits, 1);
+        assert_eq!(first.len(), second.len());
+        assert_eq!(first[0].url, second[0].url);
+        assert_eq!(first[0].content_hash, second[0].content_hash);
+
+        // A different limit is a different key — a miss, never a stale truncation.
+        let _ = engine.search("rust", 5);
+        assert_eq!(engine.stats().cache_misses, 2);
+        assert_eq!(engine.stats().cache_hits, 1);
+
+        // Indexing new content changes the root, retiring every cached answer.
+        let root_before = engine.stats().index_root.clone();
+        engine.index_page(
+            "https://b.example/rust",
+            &page("Rust", "systems", "rust crate patterns"),
+            0,
+            None,
+        );
+        let root_after = engine.stats().index_root.clone();
+        assert_ne!(root_before, root_after);
+
+        let _ = engine.search("rust", 10);
+        assert_eq!(engine.stats().cache_misses, 3);
+        assert_eq!(engine.stats().cache_hits, 1);
     }
 
     #[test]

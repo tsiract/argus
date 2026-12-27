@@ -7,9 +7,9 @@ over HTTP — the surface AI agents consume.
 **Status:** the network loop is wired end-to-end over `MockNetwork` —
 scatter → verify proofs → corroborate → re-rank — and observable at boot (see
 `argus-node` `demo_query`). The content-anchored `Trust(d)` term is implemented
-in the local engine (`argus-query` + `argus-api`), and `argus-cli query` now
-issues a real HTTP request and prints the node's JSON; caching and latency
-tuning remain.
+in the local engine (`argus-query` + `argus-api`), `argus-cli query` issues a
+real HTTP request and prints the node's JSON, and the local engine memoizes
+responses per `(query, limit, index root)`; latency tuning remains.
 
 ## Deliverables
 
@@ -41,7 +41,11 @@ tuning remain.
       the graph from indexed `<a href>` links and blends the term into the score.
 - [x] **`argus-cli query`:** real HTTP call (`reqwest` against `{api}/search`) + JSON
       output — re-emits the node's response so agents get exactly what the API returned.
-- [ ] **Caching:** per-(query, epoch) response cache keyed by `index_root`.
+- [x] **Caching:** the local engine memoizes each ranked response per
+      `(query, limit, index_root)`. The index root is a Merkle commitment over
+      the whole index, so a re-index changes it and retires every stale entry
+      automatically — no explicit flush. Hits/misses and the root surface on
+      `/stats`.
 - [ ] **Latency budget:** parallel scatter, early cutoff, `k` tuning.
 
 ## Definition of done

@@ -177,6 +177,13 @@ struct StatsResponse {
     feeds: usize,
     /// Distinct sites tracked for optimization.
     sites: usize,
+    /// Hex Merkle root committing the whole index — the identity cached
+    /// responses are pinned to; it changes whenever the index is mutated.
+    index_root: String,
+    /// Responses served from the response cache since start.
+    cache_hits: u64,
+    /// Queries ranked from scratch since start.
+    cache_misses: u64,
     /// Protocol version.
     protocol_version: u32,
 }
@@ -314,7 +321,7 @@ async fn health() -> Json<serde_json::Value> {
 
 /// Local index size.
 async fn stats(State(state): State<AppState>) -> Json<StatsResponse> {
-    let engine = state.engine.lock().expect("engine lock poisoned");
+    let mut engine = state.engine.lock().expect("engine lock poisoned");
     let s = engine.stats();
     Json(StatsResponse {
         documents: s.documents,
@@ -322,6 +329,9 @@ async fn stats(State(state): State<AppState>) -> Json<StatsResponse> {
         postings: s.postings,
         feeds: s.feeds,
         sites: s.sites,
+        index_root: s.index_root,
+        cache_hits: s.cache_hits,
+        cache_misses: s.cache_misses,
         protocol_version: PROTOCOL_VERSION,
     })
 }
@@ -334,7 +344,7 @@ async fn search(
     let started = Instant::now();
     let limit = params.limit.unwrap_or(10).clamp(1, 100);
     let hits = {
-        let engine = state.engine.lock().expect("engine lock poisoned");
+        let mut engine = state.engine.lock().expect("engine lock poisoned");
         engine.search(&params.q, limit)
     };
     let hits = hits

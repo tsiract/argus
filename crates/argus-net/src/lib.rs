@@ -25,9 +25,11 @@ use argus_core::ids::NodeId;
 
 pub mod discovery;
 pub mod genesis;
+pub mod signer;
 
 pub use discovery::{DiscoveryConfig, DiscoveryService, PeerDirectory};
 pub use genesis::{GenesisSpec, NetworkId};
+pub use signer::{ED25519_KEY_BYTES, ED25519_SIGNATURE_BYTES, Ed25519Signer, Ed25519Verifier};
 
 /// A request/response + broadcast network abstraction.
 ///

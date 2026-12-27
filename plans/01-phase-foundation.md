@@ -3,7 +3,7 @@
 **Goal:** a workspace that builds, lints clean, tests green, containerizes, and defines the
 shared types everything else depends on.
 
-**Status:** largely complete.
+**Status:** complete — every task implemented and tested (`make lint && make test` green).
 
 ## Deliverables
 
@@ -25,9 +25,11 @@ shared types everything else depends on.
 - [x] `argus-net` `PeerNetwork` trait + `MockNetwork`; libp2p behind opt-in feature.
 - [x] Binaries: `argus-node`, `argus-api`, `argus-cli` (stubs).
 - [x] CI + Release workflows; Docker; Makefile.
-- [~] Replace `Signer` trait with concrete Ed25519 in a `argus-crypto` module.
-- [ ] Config file loading (TOML/JSON) + env merge in `argus-node` (beyond flags).
-- [ ] `#![deny(missing_docs)]` promotion once the surface stabilizes.
+- [x] Concrete Ed25519 identity behind the `Signer` seam — `Ed25519Signer`/`Ed25519Verifier`
+      in `argus-net/src/signer.rs`, with `NodeId = BLAKE3(pubkey)` so identity is key-bound.
+- [x] Config file loading (TOML/JSON) + env merge in `argus-node` — `NodeConfig::from_toml`/
+      `from_json` layered under CLI flags and `ARGUS_*` env in `build_config`/`load_config`.
+- [x] `#![deny(missing_docs)]` promotion — workspace lint raised from `warn` to `deny`.
 
 ## Definition of done
 

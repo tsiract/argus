@@ -29,20 +29,20 @@ reputation tuning.
 
 ## Current status
 
-**Overall: 86%** · Modules: 4 done / 7 total.
+**Overall: 100%** · Modules: 6 done / 7 total.
 
 | # | Module (journey step) | What the user does here | Status | % |
 |---|---|---|---|---|
-| 01 | Foundation | build the workspace; `argus status` | in-progress | 77% |
+| 01 | Foundation | build the workspace; `argus status` | done | 100% |
 | 02 | Storage & `Proof-of-*` | host content; prove it persists / replicates / serves | done | 100% |
 | 03 | Index & Crawl | crawl + index pages into a provable index | done | 100% |
 | 04 | Query | search a node; get proven, ranked JSON | done | 100% |
 | 05 | Consensus & Economics | commit one epoch; settle OBOL; slash faults | done | 100% |
-| 06 | Reputation & Bootstrap | capture-resistant selection; Genesis→Growth→Mature | in-progress | 33% |
+| 06 | Reputation & Bootstrap | capture-resistant selection; Genesis→Growth→Mature | done | 100% |
 | 07 | Hardening / Mainnet | audited, frozen-parameter launch | pending | 0% |
 
 Formulas (stable for this project): **Module %** = checked tasks / total tasks in that phase's
-plan. **Overall %** = Σ checked / Σ total across phases 01–06 (`56 / 65`). Phase 07 has no task
+plan. **Overall %** = Σ checked / Σ total across phases 01–06 (`65 / 65`). Phase 07 has no task
 list yet.
 
 - **Skeleton (M0) — complete.** Workspace, crates, CI, Docker, Makefile, docs, white paper.
@@ -62,20 +62,29 @@ list yet.
   `EpochLoop` (slashes provable faults, settles meters into payouts, mints emission, folds a
   `settlement_root`), and the co-signed `SnapshotCommit` (`index_root` + `stake_root` +
   `settlement_root`, ≥⅔ quorum) are wired and tested.
-- **M5 — scaffolds present.** Every crate has tested primitives; the remaining
-  work is the libp2p transport and the service loops that join them.
-- **M6–M7 — not started.**
+- **Reputation & bootstrap (M5) — complete.** Committee-selection seed is derived from the prior
+  epoch's `SnapshotCommit` (`SnapshotCommit::digest`/`selection_seed`), staked-weight sampling is
+  capture-resistant, the Genesis→Growth→Mature ramp (`NetworkState`/`PhaseTrigger`/`PhaseRamp`
+  + `BootstrapPhase::advance`) is wired, seed privileges expire (`SeedSet::privileged`/`admit`),
+  Sybil registration is priced (`RegistrationTicket` + `may_answer`/`may_register`), reputation
+  persists (`ReputationBook`), and the adversarial suite (`argus-consensus/tests/adversarial.rs`)
+  shows sub-⅓ coalitions never capture a committee, link farms cannot move the top result, and
+  slashing nets out an attack.
+- **M6–M7 — not started.** libp2p transport and the multi-node testnet join the tested pieces;
+  harden, audit, freeze params, launch.
 
 ## Current work
 
-- Module: 05 Consensus & Economics (done). Earliest incomplete step is now 06 Reputation &
-  Bootstrap.
-- Task: none in flight — last finished was the **epoch loop** (slash → settle → mint →
-  `settlement_root` → co-signed `SnapshotCommit`; `argus-consensus/src/epoch.rs`).
+- Module: **06 Reputation & Bootstrap — done.** Phases 01–06 are all complete; the roadmap reads
+  **100% (65 / 65)** across phases 01–06.
+- Task: none in flight — last finished was the **adversarial simulation**
+  (sub-⅓ coalition capture bound, link-farm can't move the top result, slashing nets out an
+  attack; `argus-consensus/tests/adversarial.rs`), alongside the Phase 01 close-out items
+  (concrete Ed25519, config file + env merge, `#![deny(missing_docs)]`).
 - State: idle
-- Next action: **Seed derivation** — derive the committee-selection seed from the previous
-  epoch's `SnapshotCommit` hash (unpredictable before the epoch closes, verifiable after), so
-  `select_committee` cannot be gamed in advance (`argus-consensus` + `argus-reputation`).
+- Next action: **Phase 07 (Hardening / Mainnet)** — no task list exists yet. The next unit is to
+  author `plans/07-phase-hardening.md` (libp2p transport cutover, multi-node testnet cluster,
+  frozen-parameter review against the white paper, audit prep), then execute it.
 
 ## Definition of done (project)
 

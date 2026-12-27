@@ -168,3 +168,81 @@ pub struct SnapshotCommit {
     /// Validator signatures over the three roots and `epoch`.
     pub signatures: Vec<(NodeId, Vec<u8>)>,
 }
+
+impl SnapshotCommit {
+    /// A canonical digest of the commit's binding fields — `epoch` plus the
+    /// three roots — deliberately **excluding `signatures`**, which vary by
+    /// signer ordering and are not part of the committed state.
+    ///
+    /// This is the identity of an epoch's state: two nodes that agree on the
+    /// committed roots compute the same digest, and any change to a root yields
+    /// a different one.
+    #[must_use]
+    pub fn digest(&self) -> Hash {
+        let mut buf = Vec::with_capacity(8 + 3 * 32);
+        buf.extend_from_slice(&self.epoch.0.to_le_bytes());
+        buf.extend_from_slice(&self.index_root.0);
+        buf.extend_from_slice(&self.stake_root.0);
+        buf.extend_from_slice(&self.settlement_root.0);
+        Hash::of(&buf)
+    }
+
+    /// The committee-selection seed an epoch derives from the **previous**
+    /// epoch's commit (see [`select_committee`] in `argus-reputation`).
+    ///
+    /// The seed is a pure function of the previous commit's digest: it is
+    /// **unpredictable before that epoch closes** (the roots are not known
+    /// until settlement and the index fold) and **verifiable after** (everyone
+    /// recomputes it from the public commit). This is what stops a hoster from
+    /// grinding a favorable committee in advance — it cannot know the root it
+    /// must hash against.
+    ///
+    /// [`select_committee`]: https://docs.rs/argus-reputation
+    #[must_use]
+    pub fn selection_seed(&self) -> u64 {
+        let digest = self.digest();
+        let mut buf = [0u8; 8];
+        buf.copy_from_slice(&digest.0[..8]);
+        u64::from_le_bytes(buf)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn commit(epoch: u64, index: u8, stake: u8, settlement: u8) -> SnapshotCommit {
+        SnapshotCommit {
+            epoch: Epoch(epoch),
+            index_root: Hash([index; 32]),
+            stake_root: Hash([stake; 32]),
+            settlement_root: Hash([settlement; 32]),
+            signatures: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn same_state_yields_the_same_seed_regardless_of_signatures() {
+        let mut a = commit(7, 1, 2, 3);
+        let b = commit(7, 1, 2, 3);
+        a.signatures = vec![(NodeId(Hash([9; 32])), vec![1, 2, 3])];
+        assert_eq!(a.digest(), b.digest());
+        assert_eq!(a.selection_seed(), b.selection_seed());
+    }
+
+    #[test]
+    fn any_root_change_changes_the_seed() {
+        let base = commit(7, 1, 2, 3);
+        assert_ne!(base.selection_seed(), commit(7, 9, 2, 3).selection_seed());
+        assert_ne!(base.selection_seed(), commit(7, 1, 9, 3).selection_seed());
+        assert_ne!(base.selection_seed(), commit(7, 1, 2, 9).selection_seed());
+    }
+
+    #[test]
+    fn different_epochs_yield_different_seeds() {
+        assert_ne!(
+            commit(7, 1, 2, 3).selection_seed(),
+            commit(8, 1, 2, 3).selection_seed()
+        );
+    }
+}

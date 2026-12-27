@@ -12,5 +12,9 @@ argus-core.workspace = true
 argus-econ.workspace = true
 argus-index.workspace = true
 
+[dev-dependencies]
+argus-reputation.workspace = true
+argus-query.workspace = true
+
 [lints]
 workspace = true

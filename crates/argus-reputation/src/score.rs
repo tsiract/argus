@@ -1,7 +1,9 @@
 //! Reputation scoring from observed signals.
 
+use serde::{Deserialize, Serialize};
+
 /// Rolling observations about a node, maintained by anyone who interacts with it.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct NodeStats {
     /// Fraction of challenges/queries answered on time, in `[0, 1]`.
     pub availability: f64,
@@ -14,7 +16,7 @@ pub struct NodeStats {
 }
 
 /// Weights for the score components. All non-negative.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct ScoreWeights {
     /// Weight on availability.
     pub availability: f64,

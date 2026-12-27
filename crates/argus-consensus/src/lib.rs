@@ -17,9 +17,11 @@
 //! threshold and validator set widen as the network grows.
 
 pub mod epoch;
+pub mod seeds;
 pub mod snapshot;
 
 pub use epoch::{EpochLoop, Fault, FaultKind, Settlement};
+pub use seeds::{SEED_PRIVILEGE_STAKE, SeedSet};
 pub use snapshot::SnapshotBuilder;
 
 use argus_core::ids::NodeId;

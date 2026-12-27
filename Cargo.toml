@@ -16,6 +16,7 @@ repository = "https://github.com/tsiract/argus"
 # --- serialization / errors ---
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+toml = "0.8"
 thiserror = "2"
 anyhow = "1"
 
@@ -23,6 +24,8 @@ anyhow = "1"
 blake3 = "1"
 uuid = { version = "1", features = ["v7", "serde"] }
 hex = "0.4"
+# Concrete signature scheme behind the `argus_core::crypto::Signer` seam.
+ed25519-dalek = "2"
 
 # --- crawling / parsing (feeds are XML; pages are scanned for meta) ---
 quick-xml = "0.37"
@@ -60,7 +63,9 @@ argus-reputation = { path = "crates/argus-reputation" }
 # Workspace-wide lints. Pedantic where it matters, permissive where it costs velocity.
 [workspace.lints.rust]
 unsafe_code = "forbid"
-missing_docs = "warn"
+# Promoted from `warn`: the public surface has stabilized, so an undocumented
+# item is now a hard build error rather than a warning CI might miss.
+missing_docs = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

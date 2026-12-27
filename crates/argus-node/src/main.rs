@@ -10,13 +10,17 @@
 //! loop, storage engine, and consensus client are stubbed with `TODO`s that map
 //! onto `docs/` and `plans/`.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use argus_core::config::{BootstrapPhase, NodeConfig, Role};
 use argus_storage::{CapacityGuard, ContentStore};
 use clap::Parser;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Command-line surface for the node daemon.
+///
+/// Every option is `Option`-al (and env-backed) so the resolver can tell an
+/// *unset* flag from an explicitly-set one: an unset flag leaves whatever the
+/// config file (or the defaults) supplied untouched.
 #[derive(Debug, Parser)]
 #[command(
     name = "argus-node",
@@ -24,34 +28,29 @@ use std::path::PathBuf;
     about = "Argus — the all-seeing decentralized search network"
 )]
 struct Cli {
-    /// Config file (TOML/JSON). If absent, defaults + flags are used.
+    /// Config file (TOML/JSON). Its values are overlaid on the defaults.
     #[arg(long, env = "ARGUS_CONFIG")]
     config: Option<PathBuf>,
 
-    /// Data directory (overrides config).
+    /// Data directory (overrides config and defaults).
     #[arg(long, env = "ARGUS_DATA_DIR")]
     data_dir: Option<PathBuf>,
 
     /// Role(s) to run. Repeat or comma-separate.
-    #[arg(
-        long,
-        value_delimiter = ',',
-        env = "ARGUS_ROLES",
-        default_value = "hoster,query"
-    )]
-    role: Vec<String>,
+    #[arg(long, value_delimiter = ',', env = "ARGUS_ROLES")]
+    role: Option<Vec<String>>,
 
     /// Storage capacity in bytes (0 = unlimited).
-    #[arg(long, env = "ARGUS_STORAGE_CAPACITY_BYTES", default_value_t = 64 * 1024 * 1024 * 1024)]
-    capacity: u64,
+    #[arg(long, env = "ARGUS_STORAGE_CAPACITY_BYTES")]
+    capacity: Option<u64>,
 
     /// HTTP API bind address for the query role.
-    #[arg(long, env = "ARGUS_API_BIND", default_value = "127.0.0.1:8080")]
-    api_bind: String,
+    #[arg(long, env = "ARGUS_API_BIND")]
+    api_bind: Option<String>,
 
     /// Network maturity phase.
-    #[arg(long, env = "ARGUS_PHASE", default_value = "genesis")]
-    phase: String,
+    #[arg(long, env = "ARGUS_PHASE")]
+    phase: Option<String>,
 }
 
 #[tokio::main]
@@ -295,24 +294,54 @@ async fn demo_query(committee_size: usize) -> Result<()> {
     Ok(())
 }
 
+/// Resolve the effective configuration by layering, lowest precedence first:
+/// built-in defaults → the `--config` file (TOML or JSON, partial allowed) →
+/// explicit CLI flags / `ARGUS_*` environment variables. Each layer overrides
+/// only the fields it actually sets, so a small file plus a single flag works.
 fn build_config(cli: &Cli) -> Result<NodeConfig> {
-    let defaults = NodeConfig::default();
-    let config = NodeConfig {
-        roles: cli
-            .role
+    let mut config = match &cli.config {
+        Some(path) => load_config(path)?,
+        None => NodeConfig::default(),
+    };
+
+    if let Some(data_dir) = &cli.data_dir {
+        config.data_dir.clone_from(data_dir);
+    }
+    if let Some(roles) = &cli.role {
+        config.roles = roles
             .iter()
             .map(|r| parse_role(r))
-            .collect::<Result<Vec<_>>>()?,
-        data_dir: cli
-            .data_dir
-            .clone()
-            .unwrap_or_else(|| defaults.data_dir.clone()),
-        storage_capacity_bytes: cli.capacity,
-        api_bind: Some(cli.api_bind.clone()),
-        phase: parse_phase(&cli.phase)?,
-        ..defaults
-    };
+            .collect::<Result<Vec<_>>>()?;
+    }
+    if let Some(capacity) = cli.capacity {
+        config.storage_capacity_bytes = capacity;
+    }
+    if let Some(api_bind) = &cli.api_bind {
+        config.api_bind = Some(api_bind.clone());
+    }
+    if let Some(phase) = &cli.phase {
+        config.phase = parse_phase(phase)?;
+    }
     Ok(config)
+}
+
+/// Read a [`NodeConfig`] from a TOML or JSON file.
+///
+/// The format is chosen by extension (`.json` → JSON, otherwise TOML). A partial
+/// document is valid: [`NodeConfig`] fills every omitted field from its
+/// [`Default`], which is exactly what lets flags/env overlay it afterwards.
+fn load_config(path: &Path) -> Result<NodeConfig> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("reading config {}", path.display()))?;
+    let is_json = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
+    Ok(if is_json {
+        NodeConfig::from_json(&text)?
+    } else {
+        NodeConfig::from_toml(&text)?
+    })
 }
 
 fn parse_role(raw: &str) -> Result<Role> {

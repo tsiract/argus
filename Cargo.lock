@@ -108,7 +108,9 @@ dependencies = [
  "argus-econ",
  "argus-reputation",
  "clap",
+ "reqwest",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

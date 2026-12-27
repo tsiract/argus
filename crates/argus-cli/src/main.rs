@@ -2,11 +2,13 @@
 //!
 //! Subcommands map to the operations an operator performs against a live node:
 //! - `status`  print local config and derived parameters
-//! - `query`   run a search against the HTTP API and print JSON
+//! - `query`   run a search against the HTTP API and print the JSON result
+//! - `repute`  preview reputation math for a hypothetical hoster
 //! - `stake`   preview staking/slashing math for a given amount
-//! - `keygen`  mint a node identity key (stub)
 
-use anyhow::Result;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
 use argus_core::REPUTATION_COMMITTEE_SIZE;
 use argus_core::config::{BootstrapPhase, NodeConfig};
 use argus_econ::{Obol, StakeTable, token::MICRO_PER_OBOL};
@@ -64,11 +66,12 @@ enum Command {
     },
 }
 
-fn main() -> Result<()> {
+#[tokio::main]
+async fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Command::Status => status(),
-        Command::Query { text, limit, api } => query(&text, limit, &api),
+        Command::Query { text, limit, api } => query(&text, limit, &api).await,
         Command::Repute {
             availability,
             retrieval,
@@ -93,14 +96,34 @@ fn status() -> Result<()> {
     Ok(())
 }
 
-fn query(text: &str, limit: usize, api: &str) -> Result<()> {
-    // Real implementation issues GET {api}/search?q=&limit=. Kept as a stub so
-    // the CLI compiles without an HTTP client dependency in the skeleton.
-    println!(
-        "would query {api}/search?q={}&limit={limit}",
-        urlencode(text)
-    );
+/// Run a query against a live node's HTTP API and print the JSON result.
+async fn query(text: &str, limit: usize, api: &str) -> Result<()> {
+    let url = search_url(api, text, limit);
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("argus-cli/", env!("CARGO_PKG_VERSION")))
+        .timeout(Duration::from_secs(15))
+        .build()?;
+    let response = client
+        .get(&url)
+        .send()
+        .await
+        .with_context(|| format!("request to {url} failed"))?;
+    let status = response.status();
+    let body = response.text().await?;
+    if !status.is_success() {
+        anyhow::bail!("query failed: {status} — {body}");
+    }
+    // Re-emit the node's own JSON so agents get exactly what the API returned.
+    let value: serde_json::Value = serde_json::from_str(&body)
+        .with_context(|| format!("node returned a non-JSON body: {body}"))?;
+    println!("{}", serde_json::to_string_pretty(&value)?);
     Ok(())
+}
+
+/// Build the `/search` request URL for an API base address.
+fn search_url(api: &str, text: &str, limit: usize) -> String {
+    let base = api.trim_end_matches('/');
+    format!("{base}/search?q={}&limit={limit}", urlencode(text))
 }
 
 fn repute(availability: f64, retrieval: f64, latency_ms: u64, faults: u32) -> Result<()> {
@@ -141,4 +164,29 @@ fn urlencode(s: &str) -> String {
             other => format!("%{other:02X}"),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_search_url_and_encodes_the_query() {
+        assert_eq!(
+            search_url("http://127.0.0.1:8080", "p2p search", 5),
+            "http://127.0.0.1:8080/search?q=p2p+search&limit=5"
+        );
+        // A trailing slash on the API base is tolerated.
+        assert_eq!(
+            search_url("https://node.example/", "a&b=c", 20),
+            "https://node.example/search?q=a%26b%3Dc&limit=20"
+        );
+    }
+
+    #[test]
+    fn urlencode_escapes_reserved_bytes() {
+        assert_eq!(urlencode("spaced out"), "spaced+out");
+        assert_eq!(urlencode("50%"), "50%25");
+        assert_eq!(urlencode("ok-._~"), "ok-._~");
+    }
 }

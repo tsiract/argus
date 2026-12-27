@@ -73,7 +73,7 @@ compilation targets and a light-client mode that does not exist yet.
 | Query client on mobile | **Not built** — no FFI/WASM target, no light mode |
 | Opportunistic hoster | **Not built** — needs the PoSt exemption above |
 | Validator on mobile | **Not intended** |
-| P2P transport (any device) | **Not shipped** — `Libp2pNetwork` is a stub (see [diagrams.md §2](diagrams.md)) |
+| P2P transport (any device) | **Shipped** — the real QUIC wire (`Libp2pNetwork`) + discovery are in the daemon; the mobile *client* (shape A/B/C) is [08 · P5](../plans/08-post-v1-priorities.md#p5--light--consumer-client) |
 
 See also: [requirements.md](requirements.md) for the per-role sizing, [hosting.md](hosting.md)
 for the hoster incentive picture, and [security.md §7](security.md) for the honest posture.

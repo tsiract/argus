@@ -74,7 +74,7 @@ the native OBOL — a bolt-on, not part of the protocol, and Argus itself has no
 | Signed handshake (identity bound to connection) | **Shipped** — [handshake.rs](../crates/argus-net/src/handshake.rs) |
 | Registration PoW ticket | **Shipped** — [ticket.rs](../crates/argus-reputation/src/ticket.rs) |
 | OBOL token, supply cap, emission | **Shipped** — [token.rs](../crates/argus-econ/src/token.rs) |
-| Commit signatures *cryptographically verified* | **Not wired** — `verify_commit` checks signer IDs carry quorum, not the signature bytes ([consensus/lib.rs](../crates/argus-consensus/src/lib.rs)) |
+| Commit signatures *cryptographically verified* | **Not wired** — `verify_commit` checks signer IDs carry quorum, not the signature bytes ([consensus/lib.rs](../crates/argus-consensus/src/lib.rs)); tracked as [08 · P8](../plans/08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps) |
 
 > **Docs reconciled.** [security.md](security.md) is the shipped-vs-designed scorecard; its
 > §4/§7 now match this page (Ed25519, the handshake, the PoW ticket, and stake slashing all

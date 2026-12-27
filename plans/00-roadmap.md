@@ -81,13 +81,11 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
 
 - Module: **post-v1 P3 — resource knobs + multi-instance — done.** The in-repo v1 arc (phases
   01–07) is unchanged at `72 / 72`; post-v1 work is tracked separately and does not move that tally.
-- Task: none in flight — last finished was **P3**: `argus-core` gained a `resources
-  { cpu_threads, max_concurrent_requests, gpu }` section on `NodeConfig` — `cpu_threads` pins a
-  node's runtime worker pool and `max_concurrent_requests` gates its in-flight request handling
-  (both enforced; `gpu` is a toggle only) — and `argus-node supervise --config-dir <dir>` launches
-  and monitors one child node per config file, so one box runs N hosters with distinct
-  `data_dir`/`listen`/`api_bind`/`key_path`/capacity/`resources` caps
-  ([hosting.md](../docs/hosting.md#running-multiple-hosters-on-one-machine)).
+- Task: none in flight — last finished was **plan reconciliation**: every in-tree `TODO`, stub, and
+  "not yet wired" marker was swept and consolidated into the plans — the daemon serving loop and the
+  consensus/crawler gaps became **P8** in [08-post-v1-priorities.md](08-post-v1-priorities.md), the
+  [07-backlog.md](07-backlog.md) register was deduplicated (shipped entries struck, open ones
+  promoted by reference), and the stale docs were reconciled to the shipped P1–P3.
 - State: idle
 - Next action: **post-v1 P4 — bootstrap the economy** (a testnet faucet, a genesis allocation, and
   a settled storage/retrieval fee split), per [08-post-v1-priorities.md](08-post-v1-priorities.md).
@@ -103,14 +101,15 @@ The post-audit review surfaced four gaps; none is a missing module task:
 - **(ii) No crawler stealth / Cloudflare evasion — by design.** The project's answer to
   anti-bot defences is economic and cryptographic (many egress peers + PoC verification of
   fetched bytes), not HTTP/TLS fingerprint impersonation.
-- **(iii) The network transport's serving half is still in-process — in progress.** The QUIC
+- **(iii) The network transport's serving half is still in-process — in progress (P8).** The QUIC
   wire (`Libp2pNetwork`) and live discovery (seeds → DNS → Kademlia DHT) now ship behind the
-  `libp2p` feature; the daemon's per-request Query/Challenge/`CrawledDoc` handlers are the M6
-  public-testnet launch step the maintainers drive
-  ([plans/08-post-v1-priorities.md](08-post-v1-priorities.md), P1–P2).
+  `libp2p` feature; the daemon's per-request Query/Challenge/`CrawledDoc` handlers are the
+  remaining piece — [08 · P8](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps)
+  ([plans/08-post-v1-priorities.md](08-post-v1-priorities.md), P1–P2 shipped).
 - **(iv) `argus-node --api-bind` is a forward-looking field.** Today the HTTP API/UI is served
   by the `argus-api` binary ([docs/requirements.md §Networking](../docs/requirements.md));
-  the daemon's own query-role server lands with those request handlers.
+  the daemon's own query-role server lands with those request handlers —
+  [08 · P8](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps).
 
 ## Definition of done (project)
 

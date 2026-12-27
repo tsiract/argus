@@ -4,13 +4,15 @@
 > join** are next.
 
 Phases 01–07 are complete (`72 / 72`) and every tracked task is checked
-([00-roadmap.md](00-roadmap.md)). What remains is not "more protocol" — it is **connecting
-real machines** and **making hosting worth someone's disk**. This plan takes the honest
-priority order and the hoster-attraction picture and works them into ordered, shippable
-slices.
+([00-roadmap.md](00-roadmap.md)). **P1–P3 have since shipped.** What remains is mostly
+**connecting real machines** and **making hosting worth someone's disk** — plus a smaller set
+of protocol gaps the network surface exposes (P8). This plan takes the honest priority order
+and the hoster-attraction picture and works them into ordered, shippable slices.
 
 This is a **post-v1** plan: it is deliberately separate from the 01–07 tally, so adding to it
 does not move the `72 / 72` checkpoint. Each slice still ends green (`make lint && make test`).
+Deferred ideas and long-horizon research that are *not* on this critical path live in
+[07-backlog.md](07-backlog.md).
 
 ## Goal
 
@@ -26,11 +28,13 @@ earlier ones exist.
 flowchart LR
     P1["P1 · ship the wire"] --> P2["P2 · discovery"]
     P1 --> P3["P3 · resource knobs + multi-instance"]
-    P1 --> P4["P4 · economy bootstrap"]
+    P1 --> P8["P8 · serving loop + protocol gaps"]
     P1 --> P5["P5 · light / mobile client"]
-    P2 --> P4
+    P2 --> P4["P4 · economy bootstrap"]
     P2 --> P7["P7 · network hardening"]
     P3 --> P6["P6 · hoster observability"]
+    P8 --> P6
+    P8 --> P4
     P4 --> growth["Growth · attract hosters"]
     P6 --> growth
 ```
@@ -49,7 +53,8 @@ flowchart LR
     on connect and gate on `network_id` via `DiscoveryService::verify_handshake`.
   - [x] `argus-node` — build the transport at boot (feature-gated); dial `seeds`; retire the
     `MockNetwork` boot path. *(Application response handlers — Query/Challenge/`CrawledDoc`
-    — still ack-only; wiring their semantics is the follow-up, tracked by the node `TODO`s.)*
+    — are still ack-only; wiring their semantics is [P8](#p8--node-serving-loop--open-protocol-gaps),
+    tracked by the node `TODO(host)`/`TODO(consensus)`/`TODO(api)` markers.)*
   - [x] `argus-cli` — `check_network` uses the real transport.
   - [x] `argus-node` / tests — demote `MockNetwork` to `#[cfg(test)]`; it stays the correct
     test double for `QueryRunner`, it just stops being production.
@@ -145,6 +150,37 @@ flowchart LR
 - **Done when:** the adversarial suite (`argus-consensus/tests/adversarial.rs`) runs over the
   real wire and still fails closed.
 
+### P8 — Node serving loop + open protocol gaps
+
+- **Why now:** P1 shipped the **wire**; what a peer can actually *ask* it is still ack-only.
+  The daemon's per-request handlers and the core gaps they expose — [security.md §8](../docs/security.md)
+  — are the difference between "two processes exchange a commit" and "a network you can query".
+  They are the three `TODO`s in [`argus-node`](../crates/argus-node/src/main.rs) made real.
+- **Deliverables:** live request handling in the daemon, and the consensus/crawler gaps that
+  make its answers trustworthy.
+- **Tasks:**
+  - [ ] `argus-node` — **Query / Challenge / `CrawledDoc` handlers** (`TODO(host)`): answer a
+    shard query with proof-carrying hits, challenge storage (PoSt), admit a signed `CrawledDoc`.
+  - [ ] `argus-node` — the **live node loop** (`TODO(consensus)`): run the validator/epoch loop
+    and the PoSt fault-detection sweep, so `EpochLoop::settle` is called from a running node
+    ([security.md §8.2](../docs/security.md)).
+  - [ ] `argus-node` — serve the **query-role API** (`TODO(api)`): stand up the daemon's own HTTP
+    surface at `api_bind` (today that is the separate [`argus-api`](../crates/argus-api) binary) —
+    this is also the vehicle for **P6**'s `/rewards` and for [audit-gap (iv)](00-roadmap.md#audit-gaps--status).
+  - [ ] `argus-consensus` — **verify commit signature bytes** over the commit digest, not only the
+    signer-ID quorum ([lib.rs](../crates/argus-consensus/src/lib.rs); [security.md §8.1](../docs/security.md)).
+  - [ ] `argus-consensus` — **epoch seed generation**: an unpredictable committee/challenge seed
+    ([security.md §8.3](../docs/security.md)).
+  - [ ] `argus-consensus` — a **BFT round protocol** (propose/vote/commit) behind the existing
+    quorum math ([security.md §8.4](../docs/security.md)).
+  - [ ] `argus-crawler` — the **cross-crawler PoC resolver**: the two-crawler disagreement /
+    challenge window ([security.md §8.6](../docs/security.md)).
+- **Done when:** a peer over the wire issues a `Query` and gets proof-carrying hits, and a running
+  node detects a PoSt fault and settles a slash — with the commit signatures cryptographically
+  checked.
+- **Risks:** the slice is broad → keep each handler independently shippable; land the small,
+  high-value **commit-signature verification** first, then the loop, then the handlers.
+
 ## Attracting hosters (the growth plan)
 
 The pitch is **reliable + low-effort + paid**, plus a reason beyond money. Each lever maps to
@@ -164,8 +200,10 @@ a concrete task above — growth is a *consequence* of shipping, not a separate 
 1. Two independent machines run hosters that **find each other with no hardcoded seeds** and
    settle a real epoch over QUIC. *(P1–P2)*
 2. A hoster can size CPU and disk and run multiple instances on one box. *(P3)*
-3. A new operator can faucet stake → register → earn, and **see the earnings**. *(P4, P6)*
-4. A phone can search the network with client-side proof verification. *(P5)*
+3. A peer can **query a running node over the wire** and get proof-carrying hits, and that node
+   detects a fault and settles a slash — with commit signatures cryptographically verified. *(P8)*
+4. A new operator can faucet stake → register → earn, and **see the earnings**. *(P4, P6)*
+5. A phone can search the network with client-side proof verification. *(P5)*
 
 ## Risks (register)
 
@@ -175,4 +213,5 @@ a concrete task above — growth is a *consequence* of shipping, not a separate 
 | No one hosts a liquid-free network | faucet + front-loaded subsidy (P4) |
 | Mobile can't meet PoSt uptime | clients first; opportunistic host as a protocol change (P5) |
 | Pricing games | cap-bounded emission + fee split settled in P4 |
+| P8 grows into a BFT/transport rewrite | ship handlers + commit-sig verify first; keep each independent ([07-phase-hardening.md](07-phase-hardening.md)) |
 | Scope creep into a VM / contracts | unchanged "no VM" principle ([00-roadmap.md](00-roadmap.md)) |

@@ -10,8 +10,9 @@ process runs, and the *recommended* column as where it is comfortable.
 > the economy (staking/slashing), and the **P2P transport** are real and tested — a
 > real QUIC wire (`Libp2pNetwork`, behind the `libp2p` feature; see
 > [security.md](security.md)). What is not yet wired is the daemon's *per-request*
-> serving half (Query/Challenge/CrawledDoc). The headroom below is for the intended
-> workload, not just today's skeleton.
+> serving half (Query/Challenge/CrawledDoc) — tracked as
+> [08 · P8](../plans/08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps).
+> The headroom below is for the intended workload, not just today's skeleton.
 
 ## At a glance
 

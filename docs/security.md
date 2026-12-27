@@ -152,7 +152,7 @@ adjudication is needed.
 | Byzantine consensus safety | **Prototype** — quorum math exists; no BFT round protocol, no seed generation, commit signature bytes not checked |
 | Identity authentication | **Present** — Ed25519 identities; handshake + PoC admission verify signatures; commit-payload bytes not yet checked |
 | Fault enforcement (slashing) | **Present** — `EpochLoop::settle` seizes the whole stake of provably faulty nodes (tested); the live node loop is not yet running |
-| Transport security | **Mock only** — libp2p is a stub |
+| Transport security | **Partial** — the QUIC wire ships (`Libp2pNetwork`) with live discovery; the daemon's per-request serving half is not wired |
 | DoS / abuse resistance | **Partial** — per-client fixed-window rate limiting on `argus-api` (`429` + `Retry-After`); no p2p-transport limits yet |
 | Operational visibility | **Present** — `GET /metrics` runtime counters (requests, rate-limited, searches, faults) + `argus doctor` wiring self-check ([metrics.rs](../crates/argus-api/src/metrics.rs)); `argus doctor` exits non-zero on a broken layer |
 
@@ -195,8 +195,11 @@ Ordered roughly by security impact:
    but the p2p transport has no connection/bandwidth limits yet.
 8. **Query privacy** — queries are not yet blinded/oblivious.
 
-The backlog tracks these in [plans/07-backlog.md](../plans/07-backlog.md); an external audit
-and fuzzing are gated before mainnet.
+The backend circuits item 4 and the crawler item 6 beyond the shipped wire — plus the
+serving-loop and consensus gaps (items 1–5) — are consolidated and ordered as **[P8 — Node
+serving loop + open protocol gaps](../plans/08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps)**.
+The long tail of deferred ideas lives in [plans/07-backlog.md](../plans/07-backlog.md); an
+external audit and fuzzing are gated before mainnet.
 
 ---
 

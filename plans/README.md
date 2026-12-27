@@ -13,9 +13,9 @@ ordered so that each one's dependencies already exist.
 | [04-phase-query.md](04-phase-query.md) | Scatter-gather, verification, ranking, HTTP API | **done** |
 | [05-phase-consensus-econ.md](05-phase-consensus-econ.md) | Committee, snapshots, ledger, metering, staking | **done** |
 | [06-phase-reputation-bootstrap.md](06-phase-reputation-bootstrap.md) | Scoring, weighted selection, phase ramps | **done** |
-| [07-phase-hardening.md](07-phase-hardening.md) | Rate limiting, determinism, fuzzing, observability, devnet, frozen params, audit | in progress |
+| [07-phase-hardening.md](07-phase-hardening.md) | Rate limiting, determinism, fuzzing, observability, devnet, frozen params, audit | **done** |
 | [07-backlog.md](07-backlog.md) | Deferred ideas, open questions, research | living |
-| [08-post-v1-priorities.md](08-post-v1-priorities.md) | After v1: ship the wire (libp2p), discovery, resource knobs, economy bootstrap, mobile, then grow hosting | planned |
+| [08-post-v1-priorities.md](08-post-v1-priorities.md) | After v1: ship the wire (libp2p) ✓, discovery ✓, resource knobs ✓, then serving loop + protocol gaps (P8), economy bootstrap, mobile, hardening | in progress (P1–P3 shipped) |
 
 ## How to read a plan
 

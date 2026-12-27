@@ -177,7 +177,7 @@ why retention belongs to economics, not a clock.
 | `CapacityGuard` | [capacity.rs](../../crates/argus-storage/src/capacity.rs) | a full hoster **refuses new writes** (`CapacityExceeded`) | a *back-pressure* valve, **not** eviction — nothing is ever deleted |
 | Reputation decay | [book.rs](../../crates/argus-reputation/src/book.rs) | `DEFAULT_DECAY = 0.9` per epoch | decays a node's *score*, not its *data* |
 | Erasure (`10+4`) | [erasure.rs](../../crates/argus-storage/src/erasure.rs) | a blob survives losing any `parity` fraction of hosters | makes dropping *safe*, not forced |
-| Edge pruning (planned) | [plans/03-phase-index-crawl.md](../../plans/03-phase-index-crawl.md#L59) | cap link-graph edges per doc; prune by trust | bounds the **link graph**, not the document |
+| Edge pruning (planned) | [plans/07-backlog.md](../../plans/07-backlog.md#index--crawl) | cap link-graph edges per doc; prune by trust | bounds the **link graph**, not the document |
 
 There is **no document/TTL retention policy in the code** — by design.
 
@@ -207,7 +207,7 @@ torrents alive without a central authority:
    Cold content survives where someone values it; hot content is over-replicated because
    many peers earn on it.
 2. **Replication from demand.** Hot terms get more hosters (the planned *shard splitting
-   for hot terms*, [plans/07-backlog.md](../../plans/07-backlog.md#L28));
+   for hot terms*, [plans/07-backlog.md](../../plans/07-backlog.md#index--crawl));
    cold shards shrink toward the erasure minimum and are rebuilt from parity when demand
    returns.
 3. **Reputation, not eviction.** A node that habitually drops what it committed to loses

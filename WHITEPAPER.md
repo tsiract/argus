@@ -396,11 +396,14 @@ addresses). This removes a trivial "pay yourself to mint" inflation loop.
 
 ### 11.6 Supply and emission
 
-Fixed supply; the genesis subsidy
-([`GENESIS_EPOCH_SUBSIDY_MICRO`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-econ/src/token.rs))
-is released during **Genesis/Growth** and **tapers** to zero by **Mature**, at which
-point income is purely consumer fees. Emission is therefore **front-loaded to bootstrap
-supply**, not to reward incumbency.
+Fixed supply, and the subsidy is **cap-bounded** — no epoch may push the running total past
+`TOTAL_SUPPLY_MICRO`. Its shape is phase-parameterised by
+[`epoch_emission`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-econ/src/token.rs):
+a flat, heavy subsidy in **Genesis**, a geometric **halving** taper through **Growth**, and
+an **asymptotic tail** in **Mature** that decays toward — but never past — the 1e9 cap.
+Emission is therefore **front-loaded to bootstrap supply** without ever becoming a cliff:
+there is no privileged mint, and the fixed cap means total supply can never be exceeded. At
+the proposed 600 s epoch the schedule is still emitting after 100 years.
 
 ---
 
@@ -468,7 +471,7 @@ structurally. Trust and incentives are **phase-parameterised**
 |---|---|---|---|---|
 | **Genesis** | 3 | 2/3 of 3 | seed validators privileged | heavy subsidy |
 | **Growth** | 7 | 2/3 of 7 | quorum ramping | tapering |
-| **Mature** | 15 | 2/3 of 15 | none | none (fees only) |
+| **Mature** | 15 | 2/3 of 15 | none | tiny asymptotic tail |
 
 Transitions are triggered by **real stake and peer count**, not by a date. Because the
 committee only **grows**, soundness never regresses; and because Genesis validators are

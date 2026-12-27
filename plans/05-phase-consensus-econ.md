@@ -3,7 +3,7 @@
 **Goal:** one BFT committee commits exactly one `SnapshotCommit` per epoch, OBOL flows
 according to verified work, and provable faults are slashed — deterministically.
 
-**Status:** primitives present; epoch loop and settlement not wired.
+**Status:** emission schedule shipped; primitives present; epoch loop and settlement not wired.
 
 ## Deliverables
 
@@ -29,7 +29,9 @@ according to verified work, and provable faults are slashed — deterministicall
 - [ ] **Signature aggregation:** collect ≥ ⅔ committee signatures; verify before finalize.
 - [ ] **Invariant tests:** `Σ balances ≤ TOTAL_SUPPLY`; no negative balances; payout
       traceability; self-consumption ⇒ zero.
-- [ ] Emission taper schedule keyed off `BootstrapPhase`.
+- [x] Emission taper schedule keyed off `BootstrapPhase` — `token::epoch_emission`:
+      Genesis flat, Growth halving every `HALVING_INTERVAL_EPOCHS`, Mature asymptotic tail
+      (`remaining / MATURE_TAIL_DIVISOR`); cap-bounded, ≥100-year horizon (tested).
 
 ## Definition of done
 

@@ -44,7 +44,10 @@ items graduate into a phase plan when they become necessary.
 
 - **Stake caps / diminishing returns** so a whale cannot dominate sampling.
 - **Fee model** — storage vs. retrieval split; protocol-fixed vs. free-market margin.
-- **Subsidy taper curve** — the exact shape from Genesis to Mature.
+- ~~**Subsidy taper curve** — the exact shape from Genesis to Mature.~~
+      Shipped: [`epoch_emission`](../crates/argus-econ/src/token.rs) — Genesis flat, Growth
+      halving (`HALVING_INTERVAL_EPOCHS`), Mature asymptotic tail (`MATURE_TAIL_DIVISOR`);
+      cap-bounded, ≥100-year horizon.
 - **Dispute windows** — async settlement deadlines before a slash is final.
 - **Governance** — parameter change mechanism within hard bounds (no VM; likely
   committed-parameter epochs).

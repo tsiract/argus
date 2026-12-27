@@ -29,7 +29,7 @@ reputation tuning.
 
 ## Current status
 
-**Overall: 58%** · Modules: 1 done / 7 total.
+**Overall: 60%** · Modules: 1 done / 7 total.
 
 | # | Module (journey step) | What the user does here | Status | % |
 |---|---|---|---|---|
@@ -37,12 +37,12 @@ reputation tuning.
 | 02 | Storage & `Proof-of-*` | host content; prove it persists / replicates / serves | in-progress | 40% |
 | 03 | Index & Crawl | crawl + index pages into a provable index | in-progress | 45% |
 | 04 | Query | search a node; get proven, ranked JSON | done | 100% |
-| 05 | Consensus & Economics | commit one epoch; settle OBOL; slash faults | in-progress | 50% |
+| 05 | Consensus & Economics | commit one epoch; settle OBOL; slash faults | in-progress | 58% |
 | 06 | Reputation & Bootstrap | capture-resistant selection; Genesis→Growth→Mature | in-progress | 33% |
 | 07 | Hardening / Mainnet | audited, frozen-parameter launch | pending | 0% |
 
 Formulas (stable for this project): **Module %** = checked tasks / total tasks in that phase's
-plan. **Overall %** = Σ checked / Σ total across phases 01–06 (`38 / 65`). Phase 07 has no task
+plan. **Overall %** = Σ checked / Σ total across phases 01–06 (`39 / 65`). Phase 07 has no task
 list yet.
 
 - **Skeleton (M0) — complete.** Workspace, crates, CI, Docker, Makefile, docs, white paper.
@@ -58,8 +58,9 @@ list yet.
 ## Current work
 
 - Module: 04 Query (complete). Earliest incomplete step is 02 Storage (40%).
-- Task: none in flight — last finished was **Latency budget** (concurrent scatter fan-out +
-  `early_cutoff` + `k` tuning in `argus-query`).
+- Task: none in flight — last finished was **Emission taper** (cap-bounded `epoch_emission`
+  keyed off `BootstrapPhase` — Genesis flat, Growth halving, Mature asymptotic tail — with a
+  ≥100-year horizon, in `argus-econ`).
 - State: idle
 - Next action: **PoSt loop** — epoch tick → emit `Challenge` → collect `ChallengeResponse` →
   verify → emit `Meter::StorageProven` or schedule a slash (`argus-storage`).

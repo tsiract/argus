@@ -9,8 +9,8 @@ crawled, epochs validated.
 - `1 OBOL = 1_000_000 µOBOL` (micro-OBOL) — all internal accounting is integer µOBOL
   ([token.rs](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-econ/src/token.rs)).
 - **Fixed supply: 1,000,000,000 OBOL** (`TOTAL_SUPPLY_MICRO`).
-- A genesis subsidy (`GENESIS_EPOCH_SUBSIDY_MICRO`) is released during Genesis/Growth and
-  **tapers to zero** by Mature.
+- A genesis subsidy (`GENESIS_EPOCH_SUBSIDY_MICRO`) is released during Genesis, **halves**
+  through Growth, and decays as an **asymptotic tail** through Mature — see §7.
 
 Using integers (never floats) for balances removes a whole class of rounding/overflow
 bugs; the [`Ledger`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-econ/src/ledger.rs)
@@ -82,16 +82,25 @@ Meter events ──MeterBook::settle──▶ Payouts ──Ledger──▶ bala
 Rates live in [`Rates`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-econ/src/meter.rs)
 so they can be tuned by governance within bounds without touching the accounting code.
 
-## 7. Emission schedule (why front-loaded)
+## 7. Emission schedule (front-loaded, then a long tail)
 
-| Phase | Emissions | Rationale |
+Emission is **cap-bounded**: no epoch may push the running total past `TOTAL_SUPPLY_MICRO`.
+The shape changes by [`BootstrapPhase`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-core/src/config.rs)
+and is computed by
+[`epoch_emission`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-econ/src/token.rs):
+
+| Phase | Emission per epoch | Rationale |
 |---|---|---|
-| **Genesis** | heavy subsidy | pay early peers to bootstrap supply |
-| **Growth** | tapering | hand off toward market rates |
-| **Mature** | none | income = consumer fees only |
+| **Genesis** | flat `GENESIS_EPOCH_SUBSIDY_MICRO` | pay early peers to bootstrap supply |
+| **Growth** | geometric halving every `HALVING_INTERVAL_EPOCHS` | hand off toward market rates |
+| **Mature** | asymptotic tail: `remaining / MATURE_TAIL_DIVISOR` | decay toward the cap instead of a cliff — a ≥100-year horizon |
 
-Emission rewards **supply creation**, not incumbency: once storage and query volume exist,
-peers earn from *fees*, and no privileged emission keeps incumbents ahead.
+The schedule is **front-loaded** (a heavy subsidy while supply is bootstrapped) and
+**asymptotic** (a decaying Mature tail rather than a hard stop). It rewards *supply
+creation*, not incumbency: there is no privileged mint, and because the cap is fixed the
+tail can only spend the *un-minted remainder* — it can never dilute holders past 1e9 OBOL.
+At the proposed 600 s epoch the Mature tail is still paying out after 100 years (asserted in
+the `token.rs` tests).
 
 ## 8. Invariants
 
@@ -107,5 +116,4 @@ Tracked in the backlog ([plans/07-backlog.md](../plans/07-backlog.md)):
 
 - optimal storage vs. retrieval fee split,
 - stake minimum calibration vs. Sybil cost,
-- subsidy taper curve shape,
 - whether query nodes charge a protocol-fixed or free-market margin.

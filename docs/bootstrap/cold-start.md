@@ -16,7 +16,7 @@ From [`BootstrapPhase`](file:///Users/daisoncarino/Projects/p2p-search/crates/ar
 |---|---|---|---|---|
 | **Genesis** | 3 | ⅔ of 3 (2 sigs) | seed validators privileged | heavy subsidy |
 | **Growth** | 7 | ⅔ of 7 | quorum ramping | tapering |
-| **Mature** | 15 | ⅔ of 15 | fully trustless | none (fees only) |
+| **Mature** | 15 | ⅔ of 15 | fully trustless | asymptotic tail (fees dominate) |
 
 `k` only ever **grows** (`3 → 7 → 15`). Because the committee never shrinks, and quorum is
 always ⅔ of the *current* size, **soundness does not regress** as the network matures.

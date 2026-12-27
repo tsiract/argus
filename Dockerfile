@@ -28,10 +28,14 @@ RUN cargo build --release --workspace \
 # ---- Stage 2: runtime ----
 FROM debian:bookworm-slim AS runtime
 
+# Runtime deps + an unprivileged user that owns the data directory. Creating the
+# directory here (owned by `argus`) makes the mounted volume writable at runtime,
+# since Docker seeds a fresh named volume with the image path's ownership.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --uid 10001 --home /var/lib/argus argus
+    && useradd --system --uid 10001 --home /var/lib/argus argus \
+    && install -d -o argus -g argus /var/lib/argus
 
 COPY --from=builder /app/target/release/argus-node /usr/local/bin/argus-node
 COPY --from=builder /app/target/release/argus-api  /usr/local/bin/argus-api

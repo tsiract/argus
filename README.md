@@ -68,7 +68,7 @@ proving they did their job.
 
 ```bash
 # 1. Build (stable toolchain, edition 2024)
-make build                 # or: cargo build --release --workspace
+make release               # or: cargo build --release --workspace
 
 # 2. Run a node (hoster + query) on the dev loop
 make dev                   # hoster+query daemon, API on 127.0.0.1:8080
@@ -83,11 +83,28 @@ cargo run -q -p argus-cli -- status
 cargo run -q -p argus-cli -- repute --faults 2
 ```
 
+Sizing for any of these — CPU, RAM, disk, ports — is in
+[docs/requirements.md](docs/requirements.md).
+
 Run a whole local network with Docker:
 
 ```bash
+make build     # build the container image (ghcr.io/tsiract/argus)
 make up        # docker compose up --build -d
 make down
+```
+
+Publish the image to the GitHub Container Registry (needs `docker login ghcr.io`):
+
+```bash
+make push      # multi-arch (linux/amd64, linux/arm64) → ghcr.io/tsiract/argus
+```
+
+Or run a single container directly — P2P on `4001/udp`, API/UI on `8080/tcp`, data
+in the `argus-data` volume:
+
+```bash
+make run       # docker run with ports + data volume mapped
 ```
 
 ---
@@ -125,7 +142,7 @@ curl -X POST localhost:8080/feeds -H 'content-type: application/json' \
 curl -X POST localhost:8080/feeds/poll
 ```
 
-Docker: `docker run --rm -p 8080:8080 --entrypoint argus-api argus:local`.
+Docker: `docker run --rm -p 8080:8080 --entrypoint argus-api ghcr.io/tsiract/argus:latest`.
 
 ---
 

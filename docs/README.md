@@ -5,6 +5,7 @@ Deep-dive references for the Argus protocol. Start with the
 
 | Document | Covers |
 |---|---|
+| [requirements.md](requirements.md) | Minimum CPU/RAM/disk/network to build and run each role; ports; Docker |
 | [architecture.md](architecture.md) | Crate map, data flow, wire types, how the pieces compose |
 | [security.md](security.md) | Security model, threat model, and an honest shipped-vs-designed posture |
 | [consensus.md](consensus.md) | Epoch snapshot, BFT committee, quorum, why no VM |

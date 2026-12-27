@@ -4,11 +4,14 @@
 #   make            show this help
 #   make dev        run the node daemon with fast, incremental debug builds
 #   make serve      run the HTTP search API (for AI-agent consumers)
-#   make build      optimised release build (LLVM, fat LTO)
+#   make build      build the container image (pushed to GHCR with `make push`)
+#   make push       build multi-arch and push the image to GitHub Container Registry
+#   make run        run the image with ports + data volume mapped
+#   make release    optimised release build (LLVM, fat LTO)
 #   make kill       stop any running argus-* processes
 #   make test       run the workspace test suite
 #   make lint       fmt + clippy (deny warnings) — the CI gate
-#   make docker     build the container image
+#   make docker     alias for `make build`
 #   make up / down  bring the local compose cluster up/down
 #
 # Dev builds use LLVM on the stable toolchain. If you run a nightly toolchain
@@ -18,11 +21,22 @@
 
 CARGO        ?= cargo
 CRANELIFT    ?= 0
-IMAGE        ?= argus:local
 API_BIND     ?= 127.0.0.1:8080
 WEB_DIR      ?= web
 DATA_DIR     ?= ./argus-data
 RUST_LOG     ?= info
+
+# Container image. Defaults to GitHub Container Registry; override OWNER/IMAGE
+# to publish elsewhere. Ports and volume mirror the Dockerfile (EXPOSE/VOLUME).
+REGISTRY     ?= ghcr.io
+OWNER        ?= tsiract
+IMAGE        ?= $(REGISTRY)/$(OWNER)/argus
+TAG          ?= latest
+PLATFORMS    ?= linux/amd64,linux/arm64
+# P2P transport (QUIC, UDP) and HTTP search API + self-hosted UI (TCP).
+P2P_PORT     ?= 4001
+API_PORT     ?= 8080
+VOLUME       ?= argus-data
 
 # Cranelift is a nightly-only codegen backend and is not available on our pinned
 # stable toolchain, so `dev` defaults to LLVM. On a nightly toolchain with
@@ -36,7 +50,7 @@ DEV_RUSTFLAGS :=
 endif
 
 .DEFAULT_GOAL := help
-.PHONY: help dev serve build release test lint fmt check kill clean docker up down logs node api
+.PHONY: help dev serve build release push run test lint fmt check kill clean docker up down logs node api
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -55,7 +69,7 @@ node: ## Alias for `dev`
 api: ## Alias for `serve`
 	@$(MAKE) serve
 
-build release: ## Optimised release build of the whole workspace
+release: ## Optimised cargo release build of the whole workspace
 	$(CARGO) build --release --workspace
 
 test: ## Run the workspace test suite
@@ -79,8 +93,23 @@ clean: ## Remove build artifacts and local node data
 	$(CARGO) clean
 	rm -rf $(DATA_DIR)
 
-docker: ## Build the container image
-	docker build -t $(IMAGE) .
+# --- Containers -------------------------------------------------------------
+
+build: ## Build the container image ($(IMAGE):$(TAG))
+	docker build -t $(IMAGE):$(TAG) .
+
+docker: build ## Alias for `build`
+
+push: ## Build multi-arch and push the image to $(IMAGE) (needs: docker login $(REGISTRY))
+	docker buildx build --platform $(PLATFORMS) \
+		-t $(IMAGE):$(TAG) -t $(IMAGE):latest --push .
+
+run: ## Run the image: map P2P + API ports, mount the $(VOLUME) data volume
+	docker run --rm --name argus \
+		-p $(P2P_PORT):4001/udp \
+		-p $(API_PORT):8080/tcp \
+		-v $(VOLUME):/var/lib/argus \
+		$(IMAGE):$(TAG)
 
 up: ## Start the local compose cluster (detached)
 	docker compose up --build -d

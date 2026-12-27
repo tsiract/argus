@@ -5,7 +5,8 @@ working single node and a public, multi-operator network — so the frontier the
 [security scorecard](../docs/security.md#7-how-secured-is-argus-today--the-honest-scorecard)
 calls *"verifiable-storage research prototype"* becomes one that is safe to run.
 
-**Status:** in progress — slice 1 (**API abuse resistance**) landed and tested.
+**Status:** in progress — slices 1–2 (**API abuse resistance**, **cross-node
+determinism**) landed and tested.
 
 ## Deliverables
 
@@ -24,9 +25,13 @@ calls *"verifiable-storage research prototype"* becomes one that is safe to run.
 - [x] **API abuse resistance:** per-client fixed-window rate limiting on
   `argus-api` (429 + `Retry-After`, bounded state so the limiter itself can't be
   memory-amplified) — `argus-api/src/ratelimit.rs`.
-- [ ] **Cross-node determinism:** assert `select_committee` and the combined rank
+- [x] **Cross-node determinism:** assert `select_committee` and the combined rank
   are identical across independently-built nodes for a fixed seed
-  (`argus-reputation` + `argus-query` integration tests).
+  (`argus-reputation` + `argus-query` integration tests) — frozen vectors in
+  `argus-reputation/tests/determinism.rs` and `argus-query/tests/determinism.rs`
+  lock the committee and the ranked order; the pure-multiply combined score is
+  pinned bit-exactly, while the `ln`/`powf`-dependent terms lock *ordering*
+  (robust to libm differences).
 - [ ] **Fuzzing:** `cargo-fuzz` targets for wire decoding, Merkle verification,
   and ledger arithmetic; each must fail closed, never panic.
 - [ ] **Observability:** a metrics endpoint (requests, hits, cache, faults) and

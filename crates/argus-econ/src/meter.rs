@@ -70,6 +70,10 @@ impl MeterBook {
     }
 
     /// Record a meter as earned by `node`.
+    ///
+    /// Self-dealing is filtered here: a retrieval whose responder and requester
+    /// are the same identity earns nothing, so a node cannot pay itself to farm
+    /// emission.
     pub fn record(&mut self, node: NodeId, meter: &Meter, rates: &Rates) {
         let payout = self.payouts.entry(node).or_default();
         match meter {
@@ -80,6 +84,9 @@ impl MeterBook {
                     .unwrap_or(payout.storage);
             }
             Meter::RetrievalServed(receipt) => {
+                if receipt.responder == receipt.requester {
+                    return;
+                }
                 payout.retrieval = payout
                     .retrieval
                     .checked_add(Obol(receipt.units as i64 * rates.retrieval_per_unit))
@@ -92,6 +99,15 @@ impl MeterBook {
                     .unwrap_or(payout.crawl);
             }
         }
+    }
+
+    /// Finalize the epoch's meters into a total owed per node.
+    #[must_use]
+    pub fn settle(&self) -> BTreeMap<NodeId, Obol> {
+        self.payouts
+            .iter()
+            .map(|(node, payout)| (*node, payout.total()))
+            .collect()
     }
 
     /// The payout owed to `node` so far.

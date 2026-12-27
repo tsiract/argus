@@ -118,6 +118,7 @@ name = "argus-consensus"
 version = "0.1.0"
 dependencies = [
  "argus-core",
+ "argus-econ",
  "argus-index",
 ]
 

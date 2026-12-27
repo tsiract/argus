@@ -29,7 +29,7 @@ reputation tuning.
 
 ## Current status
 
-**Overall: 78%** · Modules: 3 done / 7 total.
+**Overall: 86%** · Modules: 4 done / 7 total.
 
 | # | Module (journey step) | What the user does here | Status | % |
 |---|---|---|---|---|
@@ -37,12 +37,12 @@ reputation tuning.
 | 02 | Storage & `Proof-of-*` | host content; prove it persists / replicates / serves | done | 100% |
 | 03 | Index & Crawl | crawl + index pages into a provable index | done | 100% |
 | 04 | Query | search a node; get proven, ranked JSON | done | 100% |
-| 05 | Consensus & Economics | commit one epoch; settle OBOL; slash faults | in-progress | 58% |
+| 05 | Consensus & Economics | commit one epoch; settle OBOL; slash faults | done | 100% |
 | 06 | Reputation & Bootstrap | capture-resistant selection; Genesis→Growth→Mature | in-progress | 33% |
 | 07 | Hardening / Mainnet | audited, frozen-parameter launch | pending | 0% |
 
 Formulas (stable for this project): **Module %** = checked tasks / total tasks in that phase's
-plan. **Overall %** = Σ checked / Σ total across phases 01–06 (`51 / 65`). Phase 07 has no task
+plan. **Overall %** = Σ checked / Σ total across phases 01–06 (`56 / 65`). Phase 07 has no task
 list yet.
 
 - **Skeleton (M0) — complete.** Workspace, crates, CI, Docker, Makefile, docs, white paper.
@@ -58,19 +58,24 @@ list yet.
   forward index + content-anchored link graph, the crawler frontier, the PoC pipeline, rendezvous
   shard placement, tombstones, incremental in-epoch updates, and the epoch snapshot fold into
   `SnapshotBuilder` are all wired and tested.
-- **M4, M5 — scaffolds present.** Every crate has tested primitives; the remaining
+- **Local economy (M4) — complete.** `Ledger`/`StakeTable`/`MeterBook`/`Obol`, the epoch
+  `EpochLoop` (slashes provable faults, settles meters into payouts, mints emission, folds a
+  `settlement_root`), and the co-signed `SnapshotCommit` (`index_root` + `stake_root` +
+  `settlement_root`, ≥⅔ quorum) are wired and tested.
+- **M5 — scaffolds present.** Every crate has tested primitives; the remaining
   work is the libp2p transport and the service loops that join them.
 - **M6–M7 — not started.**
 
 ## Current work
 
-- Module: 03 Index & Crawl (done). Earliest incomplete step is now 05 Consensus & Economics.
-- Task: none in flight — last finished was the **Phase 03 batch** (shard placement, snapshot
-  roots, tombstones, link-graph commit, incremental updates).
+- Module: 05 Consensus & Economics (done). Earliest incomplete step is now 06 Reputation &
+  Bootstrap.
+- Task: none in flight — last finished was the **epoch loop** (slash → settle → mint →
+  `settlement_root` → co-signed `SnapshotCommit`; `argus-consensus/src/epoch.rs`).
 - State: idle
-- Next action: **Epoch loop** — tick the epoch: collect `Meter` events, `MeterBook::settle`
-  into payouts/slashes, apply them in the `Ledger`, and fold the epoch's `settlement_root`
-  into the `SnapshotCommit` (`argus-consensus` + `argus-econ`).
+- Next action: **Seed derivation** — derive the committee-selection seed from the previous
+  epoch's `SnapshotCommit` hash (unpredictable before the epoch closes, verifiable after), so
+  `select_committee` cannot be gamed in advance (`argus-consensus` + `argus-reputation`).
 
 ## Definition of done (project)
 

@@ -3,7 +3,10 @@
 **Goal:** one BFT committee commits exactly one `SnapshotCommit` per epoch, OBOL flows
 according to verified work, and provable faults are slashed — deterministically.
 
-**Status:** emission schedule shipped; primitives present; epoch loop and settlement not wired.
+**Status:** complete. The epoch loop is wired: one `EpochLoop` settles each epoch —
+slashing provable faults, converting meters to payouts, minting emission, folding a
+`settlement_root`, and co-signing one `SnapshotCommit` (epoch + `index_root` + `stake_root` +
+`settlement_root`, ≥⅔ quorum verified).
 
 ## Deliverables
 
@@ -22,13 +25,20 @@ according to verified work, and provable faults are slashed — deterministicall
 - [x] `econ/ledger.rs` — mint/credit/transfer/burn with overdraft rejection.
 - [x] `econ/staking.rs` — `StakeTable` (`stake`, `of`, `total`, `slash`).
 - [x] `econ/meter.rs` — `Meter`, `Payout`, `Rates`, `MeterBook`.
-- [ ] **Epoch loop:** tick → collect `Meter` events → `MeterBook::settle` →
-      `Ledger` apply → fold into `settlement_root`.
-- [ ] **Slash wiring:** PoSt/PoR/PoC faults → `StakeTable::slash` → settlement root.
-- [ ] **Self-dealing filter:** drop payouts where `consumer == hoster` identity.
-- [ ] **Signature aggregation:** collect ≥ ⅔ committee signatures; verify before finalize.
-- [ ] **Invariant tests:** `Σ balances ≤ TOTAL_SUPPLY`; no negative balances; payout
-      traceability; self-consumption ⇒ zero.
+- [x] **Epoch loop:** tick → collect `Meter` events → `MeterBook::settle` →
+      `Ledger` apply → fold into `settlement_root` (`argus-consensus/src/epoch.rs`):
+      `EpochLoop::record` accumulates, `settle` mints the epoch emission to earners and
+      returns a `Settlement` with its Merkle `root()`, `advance` rolls to the next epoch.
+- [x] **Slash wiring:** PoSt/PoR/PoC faults → `StakeTable::slash` → settlement root
+      (`Fault::{post_failed,por_failed,poc_conflict}`; a provable fault slashes the node's
+      whole stake, recorded in the settlement and bound by its root).
+- [x] **Self-dealing filter:** drop payouts where `consumer == hoster` identity
+      (`MeterBook::record` ignores a `RetrievalServed` receipt whose `responder == requester`).
+- [x] **Signature aggregation:** collect ≥ ⅔ committee signatures; verify before finalize
+      (`EpochLoop::commit` folds the three roots via `SnapshotBuilder::finalize`, then
+      `Committee::verify_commit` rejects any commit lacking quorum weight).
+- [x] **Invariant tests:** `Σ balances ≤ TOTAL_SUPPLY`; no negative balances; payout
+      traceability; self-consumption ⇒ zero (`argus-consensus/src/epoch.rs` tests).
 - [x] Emission taper schedule keyed off `BootstrapPhase` — `token::epoch_emission`:
       Genesis flat, Growth halving every `HALVING_INTERVAL_EPOCHS`, Mature asymptotic tail
       (`remaining / MATURE_TAIL_DIVISOR`); cap-bounded, ≥100-year horizon (tested).

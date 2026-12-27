@@ -45,20 +45,28 @@ impl SnapshotBuilder {
         self.set_shards(index.shard_roots());
     }
 
-    /// The snapshot root: a Merkle root over all shard roots.
+    /// The snapshot's index root: a Merkle root over all shard roots.
     #[must_use]
     pub fn root(&self) -> Hash {
         let leaves: Vec<Hash> = self.shards.values().copied().collect();
         MerkleTree::new(leaves).root()
     }
 
-    /// Finalize into a [`SnapshotCommit`] carrying `signatures`.
+    /// Finalize into a [`SnapshotCommit`] binding this epoch's `index_root`
+    /// (this builder's [`root`](Self::root)) to the epoch's `stake_root` and
+    /// `settlement_root`, carrying `signatures`.
     #[must_use]
-    pub fn finalize(self, signatures: Vec<(NodeId, Vec<u8>)>) -> SnapshotCommit {
+    pub fn finalize(
+        self,
+        stake_root: Hash,
+        settlement_root: Hash,
+        signatures: Vec<(NodeId, Vec<u8>)>,
+    ) -> SnapshotCommit {
         SnapshotCommit {
-            root: self.root(),
             epoch: self.epoch,
-            shards: self.shards.len() as u32,
+            index_root: self.root(),
+            stake_root,
+            settlement_root,
             signatures,
         }
     }

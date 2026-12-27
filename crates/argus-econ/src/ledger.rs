@@ -28,6 +28,20 @@ impl Ledger {
         self.balances.get(account).copied().unwrap_or(Obol::ZERO)
     }
 
+    /// Total minted so far (never exceeds the fixed supply).
+    #[must_use]
+    pub fn minted(&self) -> Obol {
+        self.minted
+    }
+
+    /// Sum of every account balance.
+    #[must_use]
+    pub fn total_balances(&self) -> Obol {
+        self.balances
+            .values()
+            .fold(Obol::ZERO, |acc, b| acc.checked_add(*b).unwrap_or(acc))
+    }
+
     /// Mint new units to `account`, capped by the fixed supply.
     ///
     /// # Errors

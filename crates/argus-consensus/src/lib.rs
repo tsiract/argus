@@ -16,8 +16,10 @@
 //! quorum is small and the initial validators are trusted seeds; the quorum
 //! threshold and validator set widen as the network grows.
 
+pub mod epoch;
 pub mod snapshot;
 
+pub use epoch::{EpochLoop, Fault, FaultKind, Settlement};
 pub use snapshot::SnapshotBuilder;
 
 use argus_core::ids::NodeId;

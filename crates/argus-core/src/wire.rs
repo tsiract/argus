@@ -149,15 +149,22 @@ pub enum Meter {
     },
 }
 
-/// An index snapshot commitment co-signed by the validator set each epoch.
+/// An epoch commitment co-signed by the validator set each epoch.
+///
+/// Three roots bind the epoch's state (see `docs/consensus.md §2`):
+/// - `index_root` — Merkle fold of every shard's postings root;
+/// - `stake_root` — commitment to the stake table;
+/// - `settlement_root` — commitment to the epoch's net payouts and slashes.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SnapshotCommit {
-    /// The SMT root over `(term -> postings_root)`.
-    pub root: Hash,
-    /// Epoch the snapshot covers.
+    /// Epoch the commit covers.
     pub epoch: Epoch,
-    /// Number of shards committed.
-    pub shards: u32,
-    /// Validator signatures over `(root, epoch, shards)`.
+    /// Merkle fold of all index shard roots.
+    pub index_root: Hash,
+    /// Commitment to the stake table.
+    pub stake_root: Hash,
+    /// Commitment to net payouts and slashes.
+    pub settlement_root: Hash,
+    /// Validator signatures over the three roots and `epoch`.
     pub signatures: Vec<(NodeId, Vec<u8>)>,
 }

@@ -213,6 +213,10 @@ name = "argus-storage"
 version = "0.1.0"
 dependencies = [
  "argus-core",
+ "argus-net",
+ "futures",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

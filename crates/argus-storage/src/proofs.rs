@@ -12,8 +12,8 @@
 //! cheating instead of just asking nicely.
 
 use argus_core::crypto::Hash;
-use argus_core::merkle::verify_inclusion;
-use argus_core::wire::{Challenge, ChallengeResponse};
+use argus_core::merkle::{MerkleTree, verify_inclusion};
+use argus_core::wire::{Challenge, ChallengeResponse, LeafOpening};
 use argus_core::{ArgusError, Result};
 
 /// **Proof-of-Retrieval**: verify returned bytes match the promised content hash.
@@ -63,6 +63,37 @@ pub fn verify_storage_challenge(
         }
     }
     Ok(())
+}
+
+/// **Proof-of-Spacetime** (hoster side): answer a [`Challenge`] from a shard tree.
+///
+/// This is the honest hoster's half of the PoSt exchange: for every challenged
+/// leaf it returns the leaf value and its inclusion proof against the shard
+/// root. A hoster that deleted the block cannot produce the value, and a forged
+/// opening fails [`verify_storage_challenge`] — which is what makes the fault
+/// provable. Leaves beyond the tree are skipped (the verifier then sees a short
+/// response and rejects it).
+#[must_use]
+pub fn answer_storage_challenge(tree: &MerkleTree, challenge: &Challenge) -> ChallengeResponse {
+    let openings = challenge
+        .leaves
+        .iter()
+        .filter_map(|&leaf| {
+            let index = usize::try_from(leaf).ok()?;
+            let value = tree.leaf(index)?;
+            let proof = tree.proof(index)?;
+            Some(LeafOpening {
+                index: leaf,
+                value,
+                proof,
+            })
+        })
+        .collect();
+    ChallengeResponse {
+        shard: challenge.shard,
+        openings,
+        nonce: challenge.nonce,
+    }
 }
 
 /// **Proof-of-Replication** (sealing) — a unique replica tag.

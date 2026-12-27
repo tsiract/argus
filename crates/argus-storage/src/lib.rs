@@ -10,6 +10,9 @@
 //!    reads are verified against that hash, so a corrupt/lying hoster is caught.
 //! 3. [`proofs`] — the Proof-of-* family: retrieval (PoR), storage-over-time
 //!    (PoSt), and replication (PoRep). See `docs/protocols/` for the full spec.
+//! 4. [`post`] — the PoSt **sweep**: each epoch, challenge every hoster's
+//!    committed shard, verify the openings, and settle each reply into a
+//!    [`argus_core::wire::Meter::StorageProven`] or a [`PostFault`] to slash.
 //!
 //! Durability comes from [`erasure`]: every blob is split into data + parity
 //! shards (Reed-Solomon), so losing any `parity` fraction of hosters does not
@@ -18,8 +21,10 @@
 pub mod capacity;
 pub mod cas;
 pub mod erasure;
+pub mod post;
 pub mod proofs;
 
 pub use capacity::CapacityGuard;
 pub use cas::ContentStore;
 pub use erasure::ErasureConfig;
+pub use post::{PostConfig, PostFault, PostLoop, PostOutcome, ShardCommitment};

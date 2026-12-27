@@ -9,6 +9,12 @@ repository.workspace = true
 
 [dependencies]
 argus-core.workspace = true
+# The PoSt sweep collects `ChallengeResponse` from hosters over the transport
+# abstraction, so it needs the network trait and an async runtime to time out.
+argus-net.workspace = true
+futures.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true

@@ -3,7 +3,7 @@
 **Goal:** a hoster can durably store content, prove it persists, prove it made N distinct
 replicas, and prove it served bytes — with a deterministic slash path for each lie.
 
-**Status:** primitives present; challenge/response loop not yet wired.
+**Status:** primitives present; PoSt challenge/response loop wired and tested.
 
 ## Deliverables
 
@@ -19,7 +19,7 @@ replicas, and prove it served bytes — with a deterministic slash path for each
 - [x] `cas.rs` — `ContentStore` with hash-verified reads.
 - [x] `erasure.rs` — `ErasureConfig {10,4}`, `split_even`, `xor_parity`, `shard_hashes`.
 - [x] `proofs.rs` — `verify_retrieval`, `verify_storage_challenge`, `replica_tag`.
-- [ ] **PoSt loop:** epoch tick → emit `Challenge` → collect `ChallengeResponse` →
+- [x] **PoSt loop:** epoch tick → emit `Challenge` → collect `ChallengeResponse` →
       verify → emit `Meter::StorageProven` or schedule slash.
 - [ ] **PoRep sealing:** derive per-replica tags at store time; persist tag → root map.
 - [ ] **PoR settlement:** consumer confirmation path → `Meter::RetrievalServed`.

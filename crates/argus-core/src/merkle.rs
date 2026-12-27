@@ -68,6 +68,15 @@ impl MerkleTree {
         self.len() == 0
     }
 
+    /// The leaf hash at `index`, if present — what a PoSt opening reveals.
+    #[must_use]
+    pub fn leaf(&self, index: usize) -> Option<Hash> {
+        self.layers
+            .first()
+            .and_then(|layer| layer.get(index))
+            .copied()
+    }
+
     /// Produce an inclusion proof for the leaf at `index`.
     #[must_use]
     pub fn proof(&self, index: usize) -> Option<MerkleProof> {

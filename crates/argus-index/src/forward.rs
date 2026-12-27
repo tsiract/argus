@@ -31,7 +31,7 @@ pub struct DocRecord {
 }
 
 /// The forward store.
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ForwardIndex {
     docs: BTreeMap<DocId, DocRecord>,
     /// Reverse link graph: content hash -> documents linking to it.
@@ -59,6 +59,31 @@ impl ForwardIndex {
         self.docs.get(doc_id)
     }
 
+    /// Iterate over every stored document, in document-id order.
+    pub fn iter(&self) -> impl Iterator<Item = &DocRecord> {
+        self.docs.values()
+    }
+
+    /// Remove a document and every inbound edge that pointed at it, returning
+    /// the removed record. Used when a document is tombstoned: the forward
+    /// record and its links must not linger in the graph.
+    pub fn remove(&mut self, doc_id: &DocId) -> Option<DocRecord> {
+        let removed = self.docs.remove(doc_id)?;
+        let mut emptied = Vec::new();
+        for target in &removed.links {
+            if let Some(list) = self.inbound.get_mut(target) {
+                list.retain(|d| d != doc_id);
+                if list.is_empty() {
+                    emptied.push(*target);
+                }
+            }
+        }
+        for target in emptied {
+            self.inbound.remove(&target);
+        }
+        Some(removed)
+    }
+
     /// Number of documents linking to `target`.
     #[must_use]
     pub fn inbound_count(&self, target: &Hash) -> usize {
@@ -75,5 +100,49 @@ impl ForwardIndex {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.docs.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(url: &str, target: Hash) -> DocRecord {
+        DocRecord {
+            doc_id: DocId::new(),
+            source_url: url.to_owned(),
+            content_hash: Hash::of(url.as_bytes()),
+            fetched_at_unix: 0,
+            terms: Vec::new(),
+            links: vec![target],
+        }
+    }
+
+    #[test]
+    fn iter_yields_every_document() {
+        let mut index = ForwardIndex::new();
+        let target = Hash::of(b"target");
+        let a = record("https://a", target);
+        let b = record("https://b", target);
+        index.put(a.clone());
+        index.put(b.clone());
+        assert_eq!(index.iter().count(), 2);
+    }
+
+    #[test]
+    fn remove_drops_the_document_and_its_inbound_edges() {
+        let mut index = ForwardIndex::new();
+        let target = Hash::of(b"target");
+        let a = record("https://a", target);
+        let id = a.doc_id;
+        index.put(a);
+        assert_eq!(index.inbound_count(&target), 1);
+
+        let removed = index.remove(&id).expect("document was present");
+        assert_eq!(removed.source_url, "https://a");
+        assert!(index.get(&id).is_none());
+        assert_eq!(index.inbound_count(&target), 0, "stale inbound edge pruned");
+        assert!(index.is_empty());
+        assert!(index.remove(&id).is_none(), "second removal is a no-op");
     }
 }

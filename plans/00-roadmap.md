@@ -29,45 +29,48 @@ reputation tuning.
 
 ## Current status
 
-**Overall: 71%** · Modules: 2 done / 7 total.
+**Overall: 78%** · Modules: 3 done / 7 total.
 
 | # | Module (journey step) | What the user does here | Status | % |
 |---|---|---|---|---|
-| 01 | Foundation | build the workspace; `argus status` | done | 77% |
+| 01 | Foundation | build the workspace; `argus status` | in-progress | 77% |
 | 02 | Storage & `Proof-of-*` | host content; prove it persists / replicates / serves | done | 100% |
-| 03 | Index & Crawl | crawl + index pages into a provable index | in-progress | 55% |
+| 03 | Index & Crawl | crawl + index pages into a provable index | done | 100% |
 | 04 | Query | search a node; get proven, ranked JSON | done | 100% |
 | 05 | Consensus & Economics | commit one epoch; settle OBOL; slash faults | in-progress | 58% |
 | 06 | Reputation & Bootstrap | capture-resistant selection; Genesis→Growth→Mature | in-progress | 33% |
 | 07 | Hardening / Mainnet | audited, frozen-parameter launch | pending | 0% |
 
 Formulas (stable for this project): **Module %** = checked tasks / total tasks in that phase's
-plan. **Overall %** = Σ checked / Σ total across phases 01–06 (`46 / 65`). Phase 07 has no task
+plan. **Overall %** = Σ checked / Σ total across phases 01–06 (`51 / 65`). Phase 07 has no task
 list yet.
 
 - **Skeleton (M0) — complete.** Workspace, crates, CI, Docker, Makefile, docs, white paper.
 - **Local storage (M1) — complete.** Capacity guard, hash-verified CAS (in-memory + on-disk),
   Reed–Solomon erasure, and the whole `Proof-of-*` family (PoSt sweep, PoRep sealing, PoR
   settlement) are wired and tested, including the adversarial suite.
-- **Query loop (M3) — complete.** Scatter → verify → re-rank runs end-to-end over `MockNetwork`
+- **Local query (M3) — complete.** Scatter → verify → re-rank runs end-to-end over `MockNetwork`
   (tests in `argus-query`, observable in `argus-node`'s boot `demo_query`); the content-anchored
   `Trust(d)` term lives in the local engine, `argus-cli query` issues the real HTTP request, the
   engine memoizes responses per `(query, limit, index_root)`, and the network scatter fans out
   concurrently (one timeout, not the committee sum) with an opt-in early cutoff.
-- **M2, M4, M5 — scaffolds present.** Every crate has tested primitives; the remaining
+- **Local index (M2) — complete.** Term→shard mapping, the Merkle-committed inverted index, the
+  forward index + content-anchored link graph, the crawler frontier, the PoC pipeline, rendezvous
+  shard placement, tombstones, incremental in-epoch updates, and the epoch snapshot fold into
+  `SnapshotBuilder` are all wired and tested.
+- **M4, M5 — scaffolds present.** Every crate has tested primitives; the remaining
   work is the libp2p transport and the service loops that join them.
 - **M6–M7 — not started.**
 
 ## Current work
 
-- Module: 03 Index & Crawl (in-progress). Earliest incomplete step is still 03.
-- Task: none in flight — last finished was the **PoC pipeline** (canonicalize → versioned
-  content hash → crawler signing → `Indexer::admit` with signature check + dedup;
-  `argus-crawler/src/poc.rs`).
+- Module: 03 Index & Crawl (done). Earliest incomplete step is now 05 Consensus & Economics.
+- Task: none in flight — last finished was the **Phase 03 batch** (shard placement, snapshot
+  roots, tombstones, link-graph commit, incremental updates).
 - State: idle
-- Next action: **Sharding placement** — assign each index shard to hosters via the peer
-  directory and persist the placement, so a shard's root has a known custodian
-  (`argus-index`).
+- Next action: **Epoch loop** — tick the epoch: collect `Meter` events, `MeterBook::settle`
+  into payouts/slashes, apply them in the `Ledger`, and fold the epoch's `settlement_root`
+  into the `SnapshotCommit` (`argus-consensus` + `argus-econ`).
 
 ## Definition of done (project)
 

@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 argus-core.workspace = true
+argus-index.workspace = true
 
 [lints]
 workspace = true

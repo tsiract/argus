@@ -1,0 +1,31 @@
+[package]
+name = "argus-node"
+description = "The Argus hoster/query daemon."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "argus-node"
+path = "src/main.rs"
+
+[dependencies]
+argus-core.workspace = true
+argus-net.workspace = true
+argus-storage.workspace = true
+argus-index.workspace = true
+argus-query.workspace = true
+argus-consensus.workspace = true
+argus-econ.workspace = true
+argus-reputation.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+anyhow.workspace = true
+
+[lints]
+workspace = true

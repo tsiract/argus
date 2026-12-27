@@ -1,0 +1,729 @@
+//! The **local** search engine: a self-contained, single-node index.
+//!
+//! This is the "host your own search engine" mode. There is no consensus, no
+//! sharding, and **no earning** — just one process, one index, on your own box.
+//! It reuses the *same* building blocks as the network so behavior is
+//! consistent:
+//!
+//! - [`argus_crawler::PageMeta`] extracts the Google-signature metadata;
+//! - [`argus_crawler::visible_text`] strips markup to the indexable text;
+//! - [`argus_crawler::normalize_terms`] maps text into the shared term space;
+//! - [`argus_index::InvertedIndex`] stores the postings;
+//! - [`argus_query::rank::bm25`] scores relevance, blended with a **site
+//!   optimization** term ([`argus_query::score_optimization`]) tracked per site.
+//!
+//! Feeds are followed per site through [`argus_crawler::feed::FeedScheduler`],
+//! so a local engine stays current without blind re-crawling.
+
+use std::collections::BTreeMap;
+
+use argus_core::crypto::Hash;
+use argus_core::ids::{DocId, TermHash};
+use argus_crawler::feed::{FeedItem, FeedScheduler, FeedSubscription, FollowPolicy};
+use argus_crawler::{FeedKindHint, PageMeta, normalize_terms, visible_text};
+use argus_index::{InvertedIndex, Posting};
+use argus_query::rank::{RankConfig, bm25};
+use argus_query::{
+    Component, OptimizationConfig, SiteBook, SiteProfile, SiteSignals, combined_score,
+    effective_quality, score_optimization,
+};
+
+/// A document held by the local engine.
+pub(crate) struct LocalDoc {
+    /// Canonical source URL.
+    pub(crate) url: String,
+    /// Best title (Open Graph → Twitter → `<title>`).
+    pub(crate) title: Option<String>,
+    /// Best description/snippet.
+    pub(crate) description: Option<String>,
+    /// Content hash of the indexed bytes.
+    pub(crate) content_hash: Hash,
+    /// Fetch time (Unix seconds).
+    pub(crate) fetched_at_unix: i64,
+    /// Indexed token count (BM25 document length).
+    pub(crate) token_len: u32,
+    /// Feed URL this document arrived through, if any.
+    pub(crate) from_feed: Option<String>,
+    /// On-page optimization signals captured at index time.
+    pub(crate) signals: SiteSignals,
+}
+
+/// The result of trying to index one page or item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum IndexOutcome {
+    /// A new or updated document was stored.
+    Indexed,
+    /// The page asked not to be indexed (`robots: noindex`).
+    SkippedRobots,
+    /// Nothing indexable was found.
+    SkippedEmpty,
+    /// Identical content was already present.
+    Unchanged,
+}
+
+impl IndexOutcome {
+    /// A short machine-readable label.
+    pub(crate) fn as_str(&self) -> &'static str {
+        match self {
+            Self::Indexed => "indexed",
+            Self::SkippedRobots => "skipped_robots",
+            Self::SkippedEmpty => "skipped_empty",
+            Self::Unchanged => "unchanged",
+        }
+    }
+}
+
+/// A ranked result returned to the UI.
+#[derive(Clone, Debug)]
+pub(crate) struct LocalHit {
+    /// Source URL.
+    pub(crate) url: String,
+    /// Display title.
+    pub(crate) title: Option<String>,
+    /// Display snippet.
+    pub(crate) description: Option<String>,
+    /// Final blended score (text + trust + site quality).
+    pub(crate) score: f32,
+    /// Normalized text-relevance term (`0..1`).
+    pub(crate) text_score: f32,
+    /// Effective site-optimization term (`0..1`, page blended with site).
+    pub(crate) quality: f32,
+    /// The site's mean optimization across its indexed pages (`0..1`).
+    pub(crate) site_quality: f32,
+    /// Per-component breakdown of the page's optimization score.
+    pub(crate) breakdown: Vec<Component>,
+    /// Content hash (hex) for provenance.
+    pub(crate) content_hash: String,
+    /// Feed URL this hit came from, if any.
+    pub(crate) from_feed: Option<String>,
+    /// Fetch time (Unix seconds).
+    pub(crate) fetched_at_unix: i64,
+}
+
+/// A snapshot of engine size, for `/stats`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EngineStats {
+    /// Indexed documents.
+    pub(crate) documents: usize,
+    /// Distinct terms.
+    pub(crate) terms: usize,
+    /// Total postings.
+    pub(crate) postings: usize,
+    /// Feed subscriptions.
+    pub(crate) feeds: usize,
+    /// Distinct sites tracked.
+    pub(crate) sites: usize,
+}
+
+/// The single-node engine.
+pub(crate) struct LocalEngine {
+    inverted: InvertedIndex,
+    docs: BTreeMap<DocId, LocalDoc>,
+    by_url: BTreeMap<String, DocId>,
+    total_tokens: u64,
+    rank: RankConfig,
+    optimization: OptimizationConfig,
+    sites: SiteBook,
+    feeds: FeedScheduler,
+}
+
+impl Default for LocalEngine {
+    fn default() -> Self {
+        Self::new(FollowPolicy::default())
+    }
+}
+
+impl LocalEngine {
+    /// Create an empty engine.
+    pub(crate) fn new(policy: FollowPolicy) -> Self {
+        Self {
+            inverted: InvertedIndex::new(),
+            docs: BTreeMap::new(),
+            by_url: BTreeMap::new(),
+            total_tokens: 0,
+            rank: RankConfig::default(),
+            optimization: OptimizationConfig::default(),
+            sites: SiteBook::new(),
+            feeds: FeedScheduler::new(policy),
+        }
+    }
+
+    /// Index a fetched HTML page.
+    pub(crate) fn index_page(
+        &mut self,
+        url: &str,
+        html: &str,
+        now_unix: i64,
+        from_feed: Option<String>,
+    ) -> IndexOutcome {
+        let meta = PageMeta::parse(html);
+        if !meta.indexable() {
+            return IndexOutcome::SkippedRobots;
+        }
+        let mut body = meta.indexable_text();
+        let visible = visible_text(html);
+        if !visible.is_empty() {
+            if !body.is_empty() {
+                body.push(' ');
+            }
+            body.push_str(&visible);
+        }
+        self.store(
+            url,
+            meta.effective_title().map(str::to_owned),
+            meta.effective_description().map(str::to_owned),
+            &body,
+            Hash::of(html.as_bytes()),
+            now_unix,
+            from_feed,
+            page_signals(&meta, html, url),
+        )
+    }
+
+    /// Index a feed item directly, without fetching its linked page. Used when
+    /// the follow policy prefers the feed's own summary.
+    pub(crate) fn index_item(
+        &mut self,
+        item: &FeedItem,
+        now_unix: i64,
+        from_feed: Option<String>,
+    ) -> IndexOutcome {
+        let Some(url) = item.link.as_deref() else {
+            return IndexOutcome::SkippedEmpty;
+        };
+        let title = item.title.clone().unwrap_or_default();
+        let summary = item.summary.clone().unwrap_or_default();
+        let body = format!(
+            "{title} {summary} {}",
+            item.content.clone().unwrap_or_default()
+        );
+        let description = (!summary.is_empty()).then_some(summary);
+        let signals = item_signals(item, url, from_feed.as_deref());
+        self.store(
+            url,
+            (!title.is_empty()).then_some(title),
+            description,
+            &body,
+            Hash::of(item.indexable_text().as_bytes()),
+            now_unix,
+            from_feed,
+            signals,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn store(
+        &mut self,
+        url: &str,
+        title: Option<String>,
+        description: Option<String>,
+        body: &str,
+        content_hash: Hash,
+        now_unix: i64,
+        from_feed: Option<String>,
+        mut signals: SiteSignals,
+    ) -> IndexOutcome {
+        if let Some(existing) = self.by_url.get(url).and_then(|id| self.docs.get(id)) {
+            if existing.content_hash == content_hash {
+                return IndexOutcome::Unchanged;
+            }
+        }
+
+        let terms = normalize_terms(body);
+        let token_len: u32 = terms
+            .iter()
+            .map(|(_, positions)| positions.len() as u32)
+            .sum();
+        if token_len == 0 {
+            return IndexOutcome::SkippedEmpty;
+        }
+
+        // Fill the content-derived signals the caller could not know, then score.
+        signals.content_tokens = token_len;
+        signals.dominant_term_ratio = dominant_ratio(&terms, token_len);
+        let quality = score_optimization(&signals, &self.optimization).total;
+
+        self.evict(url);
+        let doc_id = DocId::new();
+        for (term, positions) in &terms {
+            self.inverted.insert(
+                TermHash::of(term),
+                Posting {
+                    doc_id,
+                    tf: positions.len() as u32,
+                    positions: positions.clone(),
+                },
+            );
+        }
+        self.total_tokens += u64::from(token_len);
+        self.docs.insert(
+            doc_id,
+            LocalDoc {
+                url: url.to_owned(),
+                title,
+                description,
+                content_hash,
+                fetched_at_unix: now_unix,
+                token_len,
+                from_feed,
+                signals,
+            },
+        );
+        self.by_url.insert(url.to_owned(), doc_id);
+        self.sites
+            .observe(&origin_of(url), quality, signals.feed, signals.https);
+        IndexOutcome::Indexed
+    }
+
+    /// Drop any previous version of `url` so re-crawls do not leave stale
+    /// postings behind.
+    fn evict(&mut self, url: &str) {
+        if let Some(old) = self.by_url.remove(url) {
+            self.inverted.remove_doc(&old);
+            if let Some(doc) = self.docs.remove(&old) {
+                self.total_tokens = self.total_tokens.saturating_sub(u64::from(doc.token_len));
+                let quality = score_optimization(&doc.signals, &self.optimization).total;
+                self.sites.retire(&origin_of(&doc.url), quality);
+            }
+        }
+    }
+
+    /// Rank documents for `query`.
+    ///
+    /// BM25 is normalized across the candidate set, then blended with the site's
+    /// optimization term. The link-graph trust term is `0` here: the local
+    /// engine has no cross-document link graph yet, so it contributes nothing
+    /// rather than guessing.
+    pub(crate) fn search(&self, query: &str, limit: usize) -> Vec<LocalHit> {
+        let terms = normalize_terms(query);
+        if terms.is_empty() || self.docs.is_empty() {
+            return Vec::new();
+        }
+        let n = self.docs.len() as f32;
+        let avg_len = self.avg_len();
+
+        let mut text: BTreeMap<DocId, f32> = BTreeMap::new();
+        for (term, _) in &terms {
+            let postings = self.inverted.lookup(TermHash::of(term));
+            let df = postings.len() as f32;
+            for posting in postings {
+                let Some(doc) = self.docs.get(&posting.doc_id) else {
+                    continue;
+                };
+                let score = bm25(
+                    &self.rank,
+                    posting.tf as f32,
+                    f32::from(u16::try_from(doc.token_len).unwrap_or(u16::MAX)),
+                    avg_len,
+                    df,
+                    n,
+                );
+                *text.entry(posting.doc_id).or_insert(0.0) += score;
+            }
+        }
+        let max_text = text.values().copied().fold(0.0_f32, f32::max);
+
+        let mut hits: Vec<LocalHit> = text
+            .into_iter()
+            .filter_map(|(doc_id, raw_text)| {
+                let doc = self.docs.get(&doc_id)?;
+                let scored = score_optimization(&doc.signals, &self.optimization);
+                let site_quality = self
+                    .sites
+                    .get(&origin_of(&doc.url))
+                    .map_or(scored.total, SiteProfile::mean_quality);
+                let quality = effective_quality(scored.total, site_quality);
+                let text_score = if max_text > 0.0 {
+                    (raw_text / max_text).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let score = combined_score(&self.rank, text_score, 0.0, quality);
+                Some(LocalHit {
+                    url: doc.url.clone(),
+                    title: doc.title.clone(),
+                    description: doc.description.clone(),
+                    score,
+                    text_score,
+                    quality,
+                    site_quality,
+                    breakdown: scored.components,
+                    content_hash: doc.content_hash.to_string(),
+                    from_feed: doc.from_feed.clone(),
+                    fetched_at_unix: doc.fetched_at_unix,
+                })
+            })
+            .collect();
+        hits.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.url.cmp(&b.url))
+        });
+        hits.truncate(limit);
+        hits
+    }
+
+    fn avg_len(&self) -> f32 {
+        if self.docs.is_empty() {
+            1.0
+        } else {
+            (self.total_tokens as f32 / self.docs.len() as f32).max(1.0)
+        }
+    }
+
+    /// Subscribe to a site's feed (idempotent by feed URL).
+    pub(crate) fn subscribe_feed(&mut self, sub: FeedSubscription) -> bool {
+        self.feeds.subscribe(sub)
+    }
+
+    /// All feed subscriptions.
+    pub(crate) fn feed_subscriptions(&self) -> &[FeedSubscription] {
+        self.feeds.subscriptions()
+    }
+
+    /// The active feed-follow policy (politeness caps, item limits).
+    pub(crate) fn policy(&self) -> &FollowPolicy {
+        self.feeds.policy()
+    }
+
+    /// Record the newest item id seen for a feed, so the next poll can stop at
+    /// it instead of re-reading the whole feed.
+    pub(crate) fn mark_feed_item(&mut self, feed_url: &str, item_id: Option<String>) {
+        if let (Some(sub), Some(id)) = (self.feeds.get_mut(feed_url), item_id) {
+            sub.last_item_id = Some(id);
+        }
+    }
+
+    /// Feeds due for a poll at `now_unix`.
+    pub(crate) fn due_feeds(&self, now_unix: i64) -> Vec<FeedSubscription> {
+        self.feeds.due(now_unix)
+    }
+
+    /// Record the outcome of polling a feed.
+    pub(crate) fn mark_feed_polled(
+        &mut self,
+        feed_url: &str,
+        now_unix: i64,
+        etag: Option<String>,
+        last_modified: Option<String>,
+    ) {
+        if let Some(sub) = self.feeds.get_mut(feed_url) {
+            sub.mark_polled(now_unix, etag, last_modified);
+        }
+    }
+
+    /// Index size snapshot.
+    pub(crate) fn stats(&self) -> EngineStats {
+        EngineStats {
+            documents: self.docs.len(),
+            terms: self.inverted.term_count(),
+            postings: self.inverted.posting_count(),
+            feeds: self.feeds.len(),
+            sites: self.sites.len(),
+        }
+    }
+
+    /// Subscribe to whatever feed a freshly crawled page advertises.
+    pub(crate) fn auto_subscribe(
+        &mut self,
+        page_url: &str,
+        html: &str,
+    ) -> Option<FeedSubscription> {
+        let meta = PageMeta::parse(html);
+        let feed = meta.primary_feed()?;
+        let feed_url = resolve_url(page_url, &feed.href);
+        let site = origin_of(page_url);
+        let sub = FeedSubscription::new(site, &feed_url, feed.kind);
+        self.subscribe_feed(sub.clone());
+        Some(sub)
+    }
+}
+
+/// Resolve a possibly-relative URL against a base page URL.
+pub(crate) fn resolve_url(base: &str, href: &str) -> String {
+    if href.starts_with("http://") || href.starts_with("https://") {
+        return href.to_owned();
+    }
+    let origin = origin_of(base);
+    if let Some(rest) = href.strip_prefix("//") {
+        let scheme = base.split(':').next().unwrap_or("https");
+        return format!("{scheme}://{rest}");
+    }
+    if href.starts_with('/') {
+        return format!("{origin}{href}");
+    }
+    let dir = base.rsplit_once('/').map_or(origin.as_str(), |(d, _)| d);
+    format!("{dir}/{href}")
+}
+
+/// The scheme://host[:port] origin of a URL (empty when unparseable).
+pub(crate) fn origin_of(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return String::new();
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    format!("{scheme}://{host}")
+}
+
+/// Parse a feed-kind string from user input.
+pub(crate) fn parse_feed_kind(raw: &str) -> FeedKindHint {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "atom" => FeedKindHint::Atom,
+        "json" => FeedKindHint::Json,
+        _ => FeedKindHint::Rss,
+    }
+}
+
+/// Extract the verifiable optimization signals from a parsed HTML page.
+///
+/// Everything here is re-derivable from the raw bytes: two clients given the same
+/// page compute the same [`SiteSignals`]. The two content-derived signals
+/// (`content_tokens`, `dominant_term_ratio`) are left at `0` and filled by
+/// [`LocalEngine::store`] once the body has been tokenized.
+fn page_signals(meta: &PageMeta, html: &str, url: &str) -> SiteSignals {
+    let self_canonical = meta.canonical.as_deref().is_some_and(|href| {
+        let origin = origin_of(url);
+        let resolved = origin_of(&resolve_url(url, href));
+        !origin.is_empty() && resolved == origin
+    });
+    let open_graph = meta.og.title.is_some()
+        || meta.og.description.is_some()
+        || meta.og.image.is_some()
+        || meta.og.url.is_some()
+        || meta.og.og_type.is_some()
+        || meta.og.site_name.is_some();
+    let twitter_card = meta.twitter.card.is_some()
+        || meta.twitter.title.is_some()
+        || meta.twitter.description.is_some()
+        || meta.twitter.image.is_some();
+    let lower = html.to_ascii_lowercase();
+    SiteSignals {
+        title_len: meta.effective_title().map_or(0, str::len),
+        description_len: meta.effective_description().map_or(0, str::len),
+        canonical: meta.canonical.is_some(),
+        self_canonical,
+        viewport: meta.viewport.is_some(),
+        lang: meta.lang.is_some(),
+        charset: meta.charset.is_some(),
+        structured_data: !meta.json_ld.is_empty(),
+        open_graph,
+        twitter_card,
+        hreflang: !meta.hreflang.is_empty(),
+        feed: !meta.feeds.is_empty(),
+        https: url.starts_with("https://"),
+        headings: count_occurrences(&lower, "<h1").saturating_add(count_occurrences(&lower, "<h2")),
+        content_tokens: 0,
+        outbound_links: count_occurrences(&lower, "href=\"http")
+            .saturating_add(count_occurrences(&lower, "href='http")),
+        dominant_term_ratio: 0.0,
+    }
+}
+
+/// Extract the optimization signals a feed item can attest to on its own.
+///
+/// A feed item carries no page markup, so most hygiene signals are absent; it
+/// still earns credit for arriving through a real syndication feed and for the
+/// link quality of its title/summary.
+fn item_signals(item: &FeedItem, url: &str, from_feed: Option<&str>) -> SiteSignals {
+    SiteSignals {
+        title_len: item.title.as_deref().map_or(0, str::len),
+        description_len: item.summary.as_deref().map_or(0, str::len),
+        feed: from_feed.is_some(),
+        https: url.starts_with("https://"),
+        ..SiteSignals::default()
+    }
+}
+
+/// Frequency of the most common term relative to the token count (`0..1`). A high
+/// value is the signature of keyword stuffing, which [`score_optimization`] demotes.
+fn dominant_ratio(terms: &[(String, Vec<u32>)], token_len: u32) -> f32 {
+    if token_len == 0 {
+        return 0.0;
+    }
+    let max_tf = terms
+        .iter()
+        .map(|(_, positions)| positions.len() as u32)
+        .max()
+        .unwrap_or(0);
+    (max_tf as f32 / token_len as f32).clamp(0.0, 1.0)
+}
+
+/// Count non-overlapping occurrences of `needle` in an already-lower-cased haystack.
+fn count_occurrences(haystack: &str, needle: &str) -> u32 {
+    if needle.is_empty() {
+        return 0;
+    }
+    let mut count = 0u32;
+    let mut rest = haystack;
+    while let Some(idx) = rest.find(needle) {
+        count = count.saturating_add(1);
+        rest = &rest[idx + needle.len()..];
+    }
+    count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(title: &str, desc: &str, body: &str) -> String {
+        format!(
+            "<html><head><title>{title}</title><meta name=\"description\" content=\"{desc}\"></head>\
+             <body><h1>{title}</h1><p>{body}</p></body></html>"
+        )
+    }
+
+    #[test]
+    fn indexes_and_ranks_pages() {
+        let mut engine = LocalEngine::default();
+        engine.index_page(
+            "https://a.example/rust",
+            &page(
+                "Rust programming",
+                "systems language",
+                "rust rust rust ownership",
+            ),
+            0,
+            None,
+        );
+        engine.index_page(
+            "https://b.example/python",
+            &page(
+                "Python programming",
+                "scripting language",
+                "python python dynamic",
+            ),
+            0,
+            None,
+        );
+
+        let hits = engine.search("rust", 10);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].url, "https://a.example/rust");
+        assert_eq!(hits[0].title.as_deref(), Some("Rust programming"));
+
+        assert_eq!(engine.stats().documents, 2);
+        assert!(engine.stats().terms > 0);
+    }
+
+    #[test]
+    fn skips_noindex_and_respects_reindex() {
+        let mut engine = LocalEngine::default();
+        let noindex = "<html><head><meta name=\"robots\" content=\"noindex\"></head><body>secret</body></html>";
+        assert_eq!(
+            engine.index_page("https://x.example", noindex, 0, None),
+            IndexOutcome::SkippedRobots
+        );
+
+        assert_eq!(
+            engine.index_page("https://x.example", &page("T", "d", "hello world"), 0, None),
+            IndexOutcome::Indexed
+        );
+        // Same content → unchanged, no duplicate docs.
+        assert_eq!(
+            engine.index_page("https://x.example", &page("T", "d", "hello world"), 0, None),
+            IndexOutcome::Unchanged
+        );
+        assert_eq!(engine.stats().documents, 1);
+
+        // New content → replaced, still a single document.
+        assert_eq!(
+            engine.index_page(
+                "https://x.example",
+                &page("T", "d", "goodbye world"),
+                0,
+                None
+            ),
+            IndexOutcome::Indexed
+        );
+        assert_eq!(engine.stats().documents, 1);
+        assert!(engine.search("hello", 10).is_empty());
+        assert_eq!(engine.search("goodbye", 10).len(), 1);
+    }
+
+    #[test]
+    fn auto_subscribes_to_an_advertised_feed() {
+        let mut engine = LocalEngine::default();
+        let html = "<html><head><link rel=\"alternate\" type=\"application/rss+xml\" \
+                    href=\"/feed.xml\"></head><body>hi</body></html>";
+        let sub = engine
+            .auto_subscribe("https://blog.example/post", html)
+            .unwrap();
+        assert_eq!(sub.feed_url, "https://blog.example/feed.xml");
+        assert_eq!(sub.site, "https://blog.example");
+        assert_eq!(engine.feed_subscriptions().len(), 1);
+        assert_eq!(engine.due_feeds(0).len(), 1);
+    }
+
+    #[test]
+    fn resolves_relative_urls() {
+        assert_eq!(
+            resolve_url("https://a.example/dir/page", "/feed.xml"),
+            "https://a.example/feed.xml"
+        );
+        assert_eq!(
+            resolve_url("https://a.example/dir/page", "feed.xml"),
+            "https://a.example/dir/feed.xml"
+        );
+        assert_eq!(
+            resolve_url("https://a.example/", "https://b.example/f"),
+            "https://b.example/f"
+        );
+    }
+
+    #[test]
+    fn tracks_site_quality_and_exposes_breakdown() {
+        let mut engine = LocalEngine::default();
+        let bare = "<html><body><h1>Widget</h1><p>widget alpha beta gamma delta</p></body></html>";
+        let rich = "<html lang=\"en\"><head><meta charset=\"utf-8\">\
+                    <title>Widgets explained</title>\
+                    <meta name=\"description\" content=\"Everything you need to know about \
+                    widgets and how they work in practice for real teams.\">\
+                    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+                    <link rel=\"canonical\" href=\"https://rich.example/widget\">\
+                    <link rel=\"alternate\" type=\"application/rss+xml\" href=\"/feed.xml\">\
+                    <script type=\"application/ld+json\">{\"@type\":\"Article\"}</script>\
+                    </head><body><h1>Widget</h1><h2>Details</h2>\
+                    <p>widget alpha beta gamma delta</p></body></html>";
+        assert_eq!(
+            engine.index_page("http://bare.example/widget", bare, 0, None),
+            IndexOutcome::Indexed
+        );
+        assert_eq!(
+            engine.index_page("https://rich.example/widget", rich, 0, None),
+            IndexOutcome::Indexed
+        );
+
+        // Two documents, two distinct sites.
+        assert_eq!(engine.stats().documents, 2);
+        assert_eq!(engine.stats().sites, 2);
+
+        let hits = engine.search("alpha", 10);
+        assert_eq!(hits.len(), 2);
+        let rich_hit = hits.iter().find(|h| h.url.contains("rich")).unwrap();
+        let bare_hit = hits.iter().find(|h| h.url.contains("bare")).unwrap();
+
+        // The engineered page outscores the bare one on the quality axis and its
+        // site profile is stronger, while both still match the query.
+        assert!(
+            rich_hit.quality > bare_hit.quality,
+            "rich={} bare={}",
+            rich_hit.quality,
+            bare_hit.quality
+        );
+        assert!(rich_hit.site_quality > bare_hit.site_quality);
+        assert!(
+            rich_hit
+                .breakdown
+                .iter()
+                .any(|c| c.name == "https" && c.value == 1.0)
+        );
+        assert!(
+            bare_hit
+                .breakdown
+                .iter()
+                .any(|c| c.name == "https" && c.value == 0.0)
+        );
+    }
+}

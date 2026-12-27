@@ -1,0 +1,35 @@
+# Rust
+/target
+**/*.rs.bk
+*.pdb
+
+# Argus runtime state (never commit a node's keys, ledger, or blobs)
+/data
+/argus-data
+*.argus-key
+node.key
+validator.key
+*.obol-wallet
+
+# Local environment
+.env
+.env.*
+!.env.example
+
+# Checkpoints (per user workflow: gitignored working state)
+.checkpoint.md
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Coverage / benchmarks
+/coverage
+/criterion
+*.profraw
+
+# Logs
+*.log
+/logs/

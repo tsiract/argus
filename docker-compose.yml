@@ -1,0 +1,68 @@
+# Argus local cluster.
+#
+#   docker compose up --build
+#
+# Brings up one hoster/query node (argus-node) plus a dedicated HTTP search API
+# (argus-api). Add more `hoster` services (copy the block) to simulate a network;
+# list them under `seeds` so they discover each other.
+#
+# No secrets live here — mount a key file or mint one at first boot.
+
+services:
+  hoster-a:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: argus:local
+    container_name: argus-hoster-a
+    command:
+      - --role
+      - hoster,query,validator
+      - --api-bind
+      - 0.0.0.0:8080
+      - --capacity
+      - "68719476736"
+    environment:
+      RUST_LOG: info
+      ARGUS_PHASE: genesis
+      ARGUS_DATA_DIR: /var/lib/argus
+    volumes:
+      - argus-a-data:/var/lib/argus
+    ports:
+      - "4001:4001/udp"   # P2P
+      - "8080:8080/tcp"   # API
+    restart: unless-stopped
+
+  # A second hoster — uncomment to grow the local network.
+  # hoster-b:
+  #   image: argus:local
+  #   container_name: argus-hoster-b
+  #   command: ["--role", "hoster", "--capacity", "68719476736"]
+  #   environment:
+  #     RUST_LOG: info
+  #     ARGUS_DATA_DIR: /var/lib/argus
+  #   volumes:
+  #     - argus-b-data:/var/lib/argus
+  #   ports:
+  #     - "4002:4001/udp"
+  #   restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: argus:local
+    container_name: argus-api
+    entrypoint: ["argus-api"]
+    command: ["--bind", "0.0.0.0:8080"]
+    environment:
+      RUST_LOG: info
+    ports:
+      - "8081:8080/tcp"
+    depends_on:
+      - hoster-a
+    restart: unless-stopped
+
+volumes:
+  argus-a-data:
+  # argus-b-data:

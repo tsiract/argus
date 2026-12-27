@@ -1,0 +1,25 @@
+//! # argus-storage
+//!
+//! Everything about *holding bytes and proving you hold them*. Three concerns:
+//!
+//! 1. [`capacity`] — a hoster refuses writes it cannot afford. A full node
+//!    returns [`argus_core::ArgusError::CapacityExceeded`] up front rather than
+//!    silently dropping data; in the protocol this is a legitimate "I'm useless
+//!    right now" signal that depresses the node's routing weight.
+//! 2. [`cas`] — a content-addressed store: you name data by its BLAKE3 hash, and
+//!    reads are verified against that hash, so a corrupt/lying hoster is caught.
+//! 3. [`proofs`] — the Proof-of-* family: retrieval (PoR), storage-over-time
+//!    (PoSt), and replication (PoRep). See `docs/protocols/` for the full spec.
+//!
+//! Durability comes from [`erasure`]: every blob is split into data + parity
+//! shards (Reed-Solomon), so losing any `parity` fraction of hosters does not
+//! lose the blob.
+
+pub mod capacity;
+pub mod cas;
+pub mod erasure;
+pub mod proofs;
+
+pub use capacity::CapacityGuard;
+pub use cas::ContentStore;
+pub use erasure::ErasureConfig;

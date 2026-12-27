@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Argus — Search</title>
+  <meta name="description" content="Argus: a self-hosted, verifiable search engine. Crawl the web, follow feeds, and query your own index — locally.">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <!-- Result-mode top bar: small logo + search box + host console -->
+  <header id="topbar" class="topbar" hidden>
+    <a class="brand" href="/" id="brand-home" aria-label="Argus home">
+      <span class="logo logo-sm" aria-hidden="true"><span class="l blue">A</span><span class="l red">r</span><span class="l yellow">g</span><span class="l blue">u</span><span class="l green">s</span></span>
+    </a>
+    <form id="search-form-top" class="searchbar searchbar-sm" role="search">
+      <input id="q-top" name="q" type="search" autocomplete="off" spellcheck="false" aria-label="Search">
+      <button type="submit" class="searchbar-go" aria-label="Search">
+        <span aria-hidden="true">&#9906;</span>
+      </button>
+    </form>
+    <button id="open-console" class="ghost" type="button">Host console</button>
+  </header>
+
+  <main class="main">
+    <!-- Home: the classic centered search page -->
+    <section id="home" class="home">
+      <h1 class="logo logo-lg" aria-label="Argus">
+        <span class="l blue">A</span><span class="l red">r</span><span class="l yellow">g</span><span class="l blue">u</span><span class="l green">s</span>
+      </h1>
+      <p class="tagline">The all-seeing, self-hosted search engine.</p>
+
+      <form id="search-form-home" class="searchbar searchbar-lg" role="search">
+        <span class="searchbar-icon" aria-hidden="true">&#9906;</span>
+        <input id="q-home" name="q" type="search" autocomplete="off" spellcheck="false" aria-label="Search" autofocus>
+      </form>
+
+      <div class="buttons">
+        <button id="btn-search" class="btn primary" type="button">Argus Search</button>
+        <button id="btn-lucky" class="btn secondary" type="button">I&#39;m Feeling Curious</button>
+      </div>
+
+      <p class="home-hint">
+        Your index is empty until you crawl. Open the
+        <button id="open-console-2" class="linkish" type="button">Host console</button>
+        to index a URL or follow a feed.
+      </p>
+    </section>
+
+    <!-- Results -->
+    <section id="results" class="results" hidden>
+      <p id="result-meta" class="result-meta"></p>
+      <ol id="result-list" class="result-list"></ol>
+      <p id="empty" class="empty" hidden></p>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span id="stat-line" class="stat-line">local index</span>
+    <span class="footer-gap"></span>
+    <a href="https://github.com/tsiract/argus" class="footer-link" rel="noopener noreferrer">source</a>
+  </footer>
+
+  <!-- Host console: the self-hoster's control panel -->
+  <aside id="console" class="console" hidden aria-label="Host console">
+    <div class="console-head">
+      <strong>Host console</strong>
+      <button id="close-console" class="ghost" type="button">Close</button>
+    </div>
+
+    <div class="console-body">
+      <section class="console-section">
+        <h2>Index a page</h2>
+        <p class="hint">Fetch a URL, index it, and auto-follow any feed it advertises.</p>
+        <div class="row">
+          <input id="crawl-url" type="url" placeholder="https://example.com" autocomplete="off" spellcheck="false">
+          <button id="crawl-btn" class="btn primary" type="button">Crawl</button>
+        </div>
+        <p id="crawl-status" class="status"></p>
+      </section>
+
+      <section class="console-section">
+        <h2>Follow a feed</h2>
+        <p class="hint">Subscribe to a site&#39;s RSS, Atom, or JSON feed. Polls are conditional and incremental.</p>
+        <div class="row">
+          <input id="feed-url" type="url" placeholder="https://example.com/feed.xml" autocomplete="off" spellcheck="false">
+          <select id="feed-kind" aria-label="Feed flavor">
+            <option value="rss">RSS</option>
+            <option value="atom">Atom</option>
+            <option value="json">JSON</option>
+          </select>
+          <button id="feed-btn" class="btn primary" type="button">Subscribe</button>
+        </div>
+        <p id="feed-status" class="status"></p>
+      </section>
+
+      <section class="console-section">
+        <div class="row row-between">
+          <h2>Feeds</h2>
+          <button id="poll-btn" class="btn secondary" type="button">Poll now</button>
+        </div>
+        <ul id="feed-list" class="feed-list"></ul>
+        <p id="feed-list-empty" class="empty small" hidden>No feeds followed yet.</p>
+      </section>
+
+      <section class="console-section">
+        <h2>Index</h2>
+        <ul id="stat-list" class="stat-list"></ul>
+      </section>
+    </div>
+  </aside>
+
+  <script src="/app.js"></script>
+</body>
+</html>

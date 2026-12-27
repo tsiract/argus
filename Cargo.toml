@@ -1,0 +1,82 @@
+# Argus — the all-seeing decentralized search network.
+# Workspace manifest. Every crate lives under `crates/`.
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/tsiract/argus"
+
+# Shared third-party versions resolved once for the whole workspace.
+[workspace.dependencies]
+# --- serialization / errors ---
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+
+# --- primitives ---
+blake3 = "1"
+uuid = { version = "1", features = ["v7", "serde"] }
+hex = "0.4"
+
+# --- crawling / parsing (feeds are XML; pages are scanned for meta) ---
+quick-xml = "0.37"
+
+# --- async runtime / serving ---
+tokio = { version = "1", features = ["full"] }
+axum = "0.7"
+tower-http = { version = "0.5", features = ["trace", "cors", "fs"] }
+
+# --- outbound HTTP (local crawler / feed follower) ---
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip"] }
+
+# --- CLI / observability ---
+clap = { version = "4", features = ["derive", "env"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# --- transport (opt-in heavyweight; consumers mark it optional) ---
+libp2p = { version = "0.54" }
+
+# --- internal crates ---
+argus-core = { path = "crates/argus-core" }
+argus-net = { path = "crates/argus-net" }
+argus-storage = { path = "crates/argus-storage" }
+argus-index = { path = "crates/argus-index" }
+argus-crawler = { path = "crates/argus-crawler" }
+argus-query = { path = "crates/argus-query" }
+argus-consensus = { path = "crates/argus-consensus" }
+argus-econ = { path = "crates/argus-econ" }
+argus-reputation = { path = "crates/argus-reputation" }
+
+# Workspace-wide lints. Pedantic where it matters, permissive where it costs velocity.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+# Pedantic is intentionally NOT enabled globally: it is noisy for a scaffold, so
+# we prefer correctness-first `all` plus targeted allows below.
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+# Cranelift-friendly fast dev iteration: see Makefile `dev` (uses rustc codegen backend).
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2

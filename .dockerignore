@@ -1,0 +1,15 @@
+target/
+data/
+argus-data/
+.git/
+.github/
+docs/
+plans/
+**/*.md
+!README.md
+.env
+.env.*
+*.log
+.DS_Store
+checkpoint.md
+.checkpoint.md

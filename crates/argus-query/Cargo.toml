@@ -1,0 +1,20 @@
+[package]
+name = "argus-query"
+description = "Scatter-gather query engine with proof verification and client-side re-ranking."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+argus-core.workspace = true
+argus-index.workspace = true
+argus-net.workspace = true
+argus-reputation.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

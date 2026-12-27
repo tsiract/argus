@@ -1,0 +1,606 @@
+//! `argus-api` — host your **own** search engine, locally.
+//!
+//! This is the single-node, self-hosted mode. One process, one index, one box —
+//! **no consensus, no sharding, and no earning**. It reuses the exact building
+//! blocks the network uses, so a query here behaves like a query there:
+//!
+//! - [`argus_crawler`] parses each page's **Google-signature metadata** (title,
+//!   description, robots/googlebot, canonical, Open Graph, Twitter cards,
+//!   JSON-LD, feed links) and reduces it to indexable text;
+//! - [`argus_crawler::feed`] discovers and **follows each site's RSS/Atom/JSON
+//!   feed**, polling conditionally (ETag / Last-Modified) and incrementally;
+//! - [`argus_index`] stores the postings; [`argus_query`] scores them — BM25 for
+//!   relevance, blended with a **site-optimization** term and a per-result signal
+//!   breakdown so the ranking is inspectable.
+//!
+//! HTTP surface (v1):
+//! - `GET  /health`              liveness + protocol version
+//! - `GET  /stats`               index size (documents, terms, postings, sites, feeds)
+//! - `GET  /search?q=&limit=`    rank a query against the local index
+//! - `POST /index`               index a page (raw `html`, or a `url` to fetch)
+//! - `POST /crawl`               fetch a URL, index it, auto-subscribe to feeds
+//! - `GET  /feeds`               list per-site feed subscriptions
+//! - `POST /feeds`               subscribe to a feed (RSS / Atom / JSON)
+//! - `POST /feeds/poll`          poll every due feed and ingest new items
+//!
+//! Everything under `--web-dir` (default `web/`) is served as the UI, so
+//! opening the bind address in a browser gives you a Google-style search page.
+
+mod engine;
+
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::Result;
+use argus_core::PROTOCOL_VERSION;
+use argus_crawler::{FeedItem, FeedSubscription, parse_feed};
+use argus_query::Component;
+use axum::extract::{Query as AxumQuery, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use clap::Parser;
+use engine::{LocalEngine, origin_of, parse_feed_kind};
+use serde::{Deserialize, Serialize};
+use tower_http::services::{ServeDir, ServeFile};
+use tower_http::trace::TraceLayer;
+
+/// CLI for the self-hosted search engine.
+#[derive(Debug, Parser)]
+#[command(name = "argus-api", version, about = "Argus local search engine")]
+struct Cli {
+    /// Bind address for the HTTP server.
+    #[arg(long, env = "ARGUS_API_BIND", default_value = "127.0.0.1:8080")]
+    bind: String,
+
+    /// Directory holding the UI assets (`index.html`, `styles.css`, `app.js`).
+    #[arg(long, env = "ARGUS_WEB_DIR", default_value = "web")]
+    web_dir: String,
+}
+
+/// Shared server state: the single local engine plus an outbound HTTP client.
+#[derive(Clone)]
+struct AppState {
+    engine: Arc<Mutex<LocalEngine>>,
+    http: reqwest::Client,
+}
+
+/// A JSON error body with an HTTP status.
+#[derive(Debug)]
+struct ApiError {
+    status: StatusCode,
+    message: String,
+}
+
+impl ApiError {
+    fn bad_request(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            message: message.into(),
+        }
+    }
+
+    fn upstream(err: reqwest::Error) -> Self {
+        Self {
+            status: StatusCode::BAD_GATEWAY,
+            message: err.to_string(),
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (
+            self.status,
+            Json(serde_json::json!({ "error": self.message })),
+        )
+            .into_response()
+    }
+}
+
+/// Query string for `/search`.
+#[derive(Debug, Deserialize)]
+struct SearchParams {
+    /// The query text.
+    q: String,
+    /// Maximum results (default 10, clamped to 1..=100).
+    limit: Option<usize>,
+}
+
+/// One named contribution to a result's site-optimization score.
+#[derive(Debug, Serialize)]
+struct ApiComponent {
+    /// Signal name (stable, for display).
+    name: &'static str,
+    /// Relative weight within the hygiene half.
+    weight: f32,
+    /// Sub-score in `[0, 1]`.
+    value: f32,
+}
+
+/// One ranked result.
+#[derive(Debug, Serialize)]
+struct ApiHit {
+    /// Source URL.
+    url: String,
+    /// Display title.
+    title: Option<String>,
+    /// Display snippet.
+    description: Option<String>,
+    /// Final blended score (text relevance + site optimization).
+    score: f32,
+    /// Normalized text-relevance term (`0..1`).
+    text_score: f32,
+    /// Effective site-optimization term (`0..1`, page blended with its site).
+    quality: f32,
+    /// The site's mean optimization across its indexed pages (`0..1`).
+    site_quality: f32,
+    /// Per-signal breakdown of this page's optimization score.
+    breakdown: Vec<ApiComponent>,
+    /// Content hash (hex BLAKE3) for provenance.
+    content_hash: String,
+    /// Feed URL this hit arrived through, if any.
+    from_feed: Option<String>,
+    /// Fetch time (Unix seconds).
+    fetched_at_unix: i64,
+}
+
+/// `/search` response envelope.
+#[derive(Debug, Serialize)]
+struct SearchResponse {
+    /// Echoed query.
+    query: String,
+    /// Protocol version that produced this response.
+    protocol_version: u32,
+    /// Number of hits returned.
+    count: usize,
+    /// Server-side time spent ranking, in milliseconds.
+    took_ms: u128,
+    /// Ranked results.
+    hits: Vec<ApiHit>,
+}
+
+/// `/stats` response.
+#[derive(Debug, Serialize)]
+struct StatsResponse {
+    /// Indexed documents.
+    documents: usize,
+    /// Distinct terms.
+    terms: usize,
+    /// Total postings.
+    postings: usize,
+    /// Feed subscriptions.
+    feeds: usize,
+    /// Distinct sites tracked for optimization.
+    sites: usize,
+    /// Protocol version.
+    protocol_version: u32,
+}
+
+/// Body for `/index`.
+#[derive(Debug, Deserialize)]
+struct IndexRequest {
+    /// Canonical URL of the document.
+    url: String,
+    /// Raw HTML to index; when absent the server fetches `url`.
+    html: Option<String>,
+    /// Subscribe to the feed this page advertises, if any.
+    #[serde(default)]
+    subscribe_feed: bool,
+    /// The feed URL this document arrived through, if applicable.
+    from_feed: Option<String>,
+}
+
+/// Body for `/crawl`.
+#[derive(Debug, Deserialize)]
+struct CrawlRequest {
+    /// The URL to fetch and index.
+    url: String,
+}
+
+/// Result of indexing one page.
+#[derive(Debug, Serialize)]
+struct IndexResult {
+    /// The URL that was indexed.
+    url: String,
+    /// `indexed` | `skipped_robots` | `skipped_empty` | `unchanged`.
+    outcome: &'static str,
+    /// Whether the server fetched the HTML itself.
+    fetched: bool,
+    /// Feed this page advertised and which we subscribed to, if any.
+    feed_subscribed: Option<String>,
+}
+
+/// Body for `/feeds`.
+#[derive(Debug, Deserialize)]
+struct FeedRequest {
+    /// Site origin; derived from `feed_url` when omitted.
+    site: Option<String>,
+    /// Absolute feed URL.
+    feed_url: String,
+    /// `rss` | `atom` | `json` (default `rss`).
+    kind: Option<String>,
+}
+
+/// A feed subscription view.
+#[derive(Debug, Serialize)]
+struct FeedView {
+    /// Site origin.
+    site: String,
+    /// Feed URL.
+    feed_url: String,
+    /// Advertised flavor.
+    kind: &'static str,
+    /// Last poll time (Unix seconds).
+    last_polled_unix: Option<i64>,
+    /// Last seen `ETag`.
+    etag: Option<String>,
+    /// Last seen `Last-Modified`.
+    last_modified: Option<String>,
+}
+
+/// Per-feed outcome of a poll.
+#[derive(Debug, Serialize)]
+struct FeedPoll {
+    /// Feed URL.
+    feed_url: String,
+    /// `ok` | `not_modified` | `error`.
+    status: &'static str,
+    /// Items ingested.
+    indexed: usize,
+    /// Detail when `status == "error"`.
+    note: Option<String>,
+}
+
+/// `/feeds/poll` response.
+#[derive(Debug, Serialize)]
+struct PollReport {
+    /// Feeds polled this round.
+    polled: usize,
+    /// Per-feed outcomes.
+    results: Vec<FeedPoll>,
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    init_tracing();
+    let cli = Cli::parse();
+
+    let http = reqwest::Client::builder()
+        .user_agent(concat!("argus-api/", env!("CARGO_PKG_VERSION")))
+        .timeout(Duration::from_secs(20))
+        .build()?;
+
+    let state = AppState {
+        engine: Arc::new(Mutex::new(LocalEngine::default())),
+        http,
+    };
+
+    let index_html = std::path::Path::new(&cli.web_dir).join("index.html");
+    let static_files = ServeDir::new(&cli.web_dir).fallback(ServeFile::new(index_html));
+
+    let app = Router::new()
+        .route("/health", get(health))
+        .route("/stats", get(stats))
+        .route("/search", get(search))
+        .route("/index", post(index_doc))
+        .route("/crawl", post(crawl))
+        .route("/feeds", get(list_feeds).post(subscribe_feed))
+        .route("/feeds/poll", post(poll_feeds))
+        .layer(TraceLayer::new_for_http())
+        .fallback_service(static_files)
+        .with_state(state);
+
+    let addr: SocketAddr = cli.bind.parse()?;
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    tracing::info!(%addr, web_dir = %cli.web_dir, "argus-api: local search engine ready");
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+/// Liveness probe.
+async fn health() -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "status": "ok",
+        "service": "argus-api",
+        "mode": "local",
+        "protocol_version": PROTOCOL_VERSION,
+    }))
+}
+
+/// Local index size.
+async fn stats(State(state): State<AppState>) -> Json<StatsResponse> {
+    let engine = state.engine.lock().expect("engine lock poisoned");
+    let s = engine.stats();
+    Json(StatsResponse {
+        documents: s.documents,
+        terms: s.terms,
+        postings: s.postings,
+        feeds: s.feeds,
+        sites: s.sites,
+        protocol_version: PROTOCOL_VERSION,
+    })
+}
+
+/// Rank a query against the local index.
+async fn search(
+    State(state): State<AppState>,
+    AxumQuery(params): AxumQuery<SearchParams>,
+) -> Json<SearchResponse> {
+    let started = Instant::now();
+    let limit = params.limit.unwrap_or(10).clamp(1, 100);
+    let hits = {
+        let engine = state.engine.lock().expect("engine lock poisoned");
+        engine.search(&params.q, limit)
+    };
+    let hits = hits
+        .into_iter()
+        .map(|h| ApiHit {
+            url: h.url,
+            title: h.title,
+            description: h.description,
+            score: h.score,
+            text_score: h.text_score,
+            quality: h.quality,
+            site_quality: h.site_quality,
+            breakdown: h.breakdown.into_iter().map(component_view).collect(),
+            content_hash: h.content_hash,
+            from_feed: h.from_feed,
+            fetched_at_unix: h.fetched_at_unix,
+        })
+        .collect::<Vec<_>>();
+    Json(SearchResponse {
+        query: params.q,
+        protocol_version: PROTOCOL_VERSION,
+        count: hits.len(),
+        took_ms: started.elapsed().as_millis(),
+        hits,
+    })
+}
+
+/// Index a page: from supplied HTML, or by fetching the URL.
+async fn index_doc(
+    State(state): State<AppState>,
+    Json(req): Json<IndexRequest>,
+) -> Result<Json<IndexResult>, ApiError> {
+    if req.url.trim().is_empty() {
+        return Err(ApiError::bad_request("`url` is required"));
+    }
+    let (html, fetched) = match req.html {
+        Some(html) => (html, false),
+        None => (fetch(&state.http, &req.url).await?, true),
+    };
+
+    let now = now_unix();
+    let mut engine = state.engine.lock().expect("engine lock poisoned");
+    let outcome = engine.index_page(&req.url, &html, now, req.from_feed);
+    let feed_subscribed = if req.subscribe_feed {
+        engine.auto_subscribe(&req.url, &html).map(|s| s.feed_url)
+    } else {
+        None
+    };
+    Ok(Json(IndexResult {
+        url: req.url,
+        outcome: outcome.as_str(),
+        fetched,
+        feed_subscribed,
+    }))
+}
+
+/// Fetch a URL, index it, and subscribe to whatever feed it advertises.
+async fn crawl(
+    State(state): State<AppState>,
+    Json(req): Json<CrawlRequest>,
+) -> Result<Json<IndexResult>, ApiError> {
+    if req.url.trim().is_empty() {
+        return Err(ApiError::bad_request("`url` is required"));
+    }
+    let html = fetch(&state.http, &req.url).await?;
+    let now = now_unix();
+    let mut engine = state.engine.lock().expect("engine lock poisoned");
+    let outcome = engine.index_page(&req.url, &html, now, None);
+    let feed_subscribed = engine.auto_subscribe(&req.url, &html).map(|s| s.feed_url);
+    Ok(Json(IndexResult {
+        url: req.url,
+        outcome: outcome.as_str(),
+        fetched: true,
+        feed_subscribed,
+    }))
+}
+
+/// List the per-site feed subscriptions.
+async fn list_feeds(State(state): State<AppState>) -> Json<Vec<FeedView>> {
+    let engine = state.engine.lock().expect("engine lock poisoned");
+    let feeds = engine
+        .feed_subscriptions()
+        .iter()
+        .map(|s| FeedView {
+            site: s.site.clone(),
+            feed_url: s.feed_url.clone(),
+            kind: s.kind.as_str(),
+            last_polled_unix: s.last_polled_unix,
+            etag: s.etag.clone(),
+            last_modified: s.last_modified.clone(),
+        })
+        .collect();
+    Json(feeds)
+}
+
+/// Subscribe to a site's feed.
+async fn subscribe_feed(
+    State(state): State<AppState>,
+    Json(req): Json<FeedRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if req.feed_url.trim().is_empty() {
+        return Err(ApiError::bad_request("`feed_url` is required"));
+    }
+    let site = req.site.unwrap_or_else(|| origin_of(&req.feed_url));
+    let kind = parse_feed_kind(req.kind.as_deref().unwrap_or("rss"));
+    let sub = FeedSubscription::new(site, &req.feed_url, kind);
+    let added = {
+        let mut engine = state.engine.lock().expect("engine lock poisoned");
+        engine.subscribe_feed(sub)
+    };
+    Ok(Json(serde_json::json!({
+        "added": added,
+        "feed_url": req.feed_url,
+    })))
+}
+
+/// Poll every feed that is due, then ingest the new items.
+async fn poll_feeds(State(state): State<AppState>) -> Result<Json<PollReport>, ApiError> {
+    let now = now_unix();
+    let (due, policy) = {
+        let engine = state.engine.lock().expect("engine lock poisoned");
+        (engine.due_feeds(now), *engine.policy())
+    };
+
+    let mut results = Vec::with_capacity(due.len());
+    for sub in due {
+        let mut request = state.http.get(&sub.feed_url);
+        for (name, value) in sub.conditional_headers() {
+            request = request.header(name, value);
+        }
+        let response = match request.send().await {
+            Ok(response) => response,
+            Err(err) => {
+                results.push(FeedPoll {
+                    feed_url: sub.feed_url,
+                    status: "error",
+                    indexed: 0,
+                    note: Some(err.to_string()),
+                });
+                continue;
+            }
+        };
+
+        if response.status() == reqwest::StatusCode::NOT_MODIFIED {
+            let mut engine = state.engine.lock().expect("engine lock poisoned");
+            engine.mark_feed_polled(&sub.feed_url, now, None, None);
+            results.push(FeedPoll {
+                feed_url: sub.feed_url,
+                status: "not_modified",
+                indexed: 0,
+                note: None,
+            });
+            continue;
+        }
+        if !response.status().is_success() {
+            results.push(FeedPoll {
+                feed_url: sub.feed_url,
+                status: "error",
+                indexed: 0,
+                note: Some(format!("upstream returned {}", response.status())),
+            });
+            continue;
+        }
+
+        let etag = header_string(&response, "etag");
+        let last_modified = header_string(&response, "last-modified");
+        let bytes = response.bytes().await.map_err(ApiError::upstream)?;
+
+        let feed = match parse_feed(&bytes) {
+            Ok(feed) => feed,
+            Err(err) => {
+                results.push(FeedPoll {
+                    feed_url: sub.feed_url,
+                    status: "error",
+                    indexed: 0,
+                    note: Some(err.to_string()),
+                });
+                continue;
+            }
+        };
+
+        let newest = feed.items.first().and_then(|i| i.id.clone());
+        let items: Vec<FeedItem> = feed
+            .items
+            .iter()
+            .take(policy.max_items_per_poll)
+            .cloned()
+            .collect();
+
+        let mut indexed = 0usize;
+        for item in &items {
+            // Always keep the feed's own summary; it survives a failed page fetch.
+            {
+                let mut engine = state.engine.lock().expect("engine lock poisoned");
+                engine.index_item(item, now, Some(sub.feed_url.clone()));
+            }
+            indexed += 1;
+
+            if policy.fetch_item_pages {
+                if let Some(link) = item.link.clone() {
+                    if let Ok(html) = fetch(&state.http, &link).await {
+                        let mut engine = state.engine.lock().expect("engine lock poisoned");
+                        engine.index_page(&link, &html, now, Some(sub.feed_url.clone()));
+                    }
+                }
+            }
+        }
+
+        let mut engine = state.engine.lock().expect("engine lock poisoned");
+        engine.mark_feed_polled(&sub.feed_url, now, etag, last_modified);
+        engine.mark_feed_item(&sub.feed_url, newest);
+        drop(engine);
+
+        results.push(FeedPoll {
+            feed_url: sub.feed_url,
+            status: "ok",
+            indexed,
+            note: None,
+        });
+    }
+
+    Ok(Json(PollReport {
+        polled: results.len(),
+        results,
+    }))
+}
+
+/// Fetch a URL as text, mapping transport / status failures to [`ApiError`].
+async fn fetch(http: &reqwest::Client, url: &str) -> Result<String, ApiError> {
+    let response = http.get(url).send().await.map_err(ApiError::upstream)?;
+    if !response.status().is_success() {
+        return Err(ApiError {
+            status: StatusCode::BAD_GATEWAY,
+            message: format!("upstream returned {} for {url}", response.status()),
+        });
+    }
+    response.text().await.map_err(ApiError::upstream)
+}
+
+/// Project a ranking component into its API view.
+fn component_view(component: Component) -> ApiComponent {
+    ApiComponent {
+        name: component.name,
+        weight: component.weight,
+        value: component.value,
+    }
+}
+
+/// A response header as an owned string, when present and valid UTF-8.
+fn header_string(response: &reqwest::Response, name: &str) -> Option<String> {
+    response
+        .headers()
+        .get(name)?
+        .to_str()
+        .ok()
+        .map(str::to_owned)
+}
+
+/// Current Unix time in seconds.
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn init_tracing() {
+    use tracing_subscriber::{EnvFilter, fmt};
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    fmt().with_env_filter(filter).with_target(false).init();
+}

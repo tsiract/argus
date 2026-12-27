@@ -1,6 +1,6 @@
 //! # argus-storage
 //!
-//! Everything about *holding bytes and proving you hold them*. Three concerns:
+//! Everything about *holding bytes and proving you hold them*. Seven concerns:
 //!
 //! 1. [`capacity`] — a hoster refuses writes it cannot afford. A full node
 //!    returns [`argus_core::ArgusError::CapacityExceeded`] up front rather than
@@ -21,6 +21,9 @@
 //!    (bytes match the promised hash) and it settles into a paid
 //!    [`argus_core::wire::Meter::RetrievalServed`], with self-dealing dropped
 //!    and replays caught.
+//! 7. [`disk`] — the **durable** CAS: the same hash-verified contract as
+//!    [`cas`], written to a sharded blob tree with atomic, crash-safe writes
+//!    and a manifest, so storage survives a restart.
 //!
 //! Durability comes from [`erasure`]: every blob is split into data + parity
 //! shards (Reed-Solomon), so losing any `parity` fraction of hosters does not
@@ -28,6 +31,7 @@
 
 pub mod capacity;
 pub mod cas;
+pub mod disk;
 pub mod erasure;
 pub mod por;
 pub mod post;
@@ -36,6 +40,7 @@ pub mod seal;
 
 pub use capacity::CapacityGuard;
 pub use cas::ContentStore;
+pub use disk::DiskStore;
 pub use erasure::ErasureConfig;
 pub use por::{RetrievalBook, RetrievalFault, RetrievalOutcome};
 pub use post::{PostConfig, PostFault, PostLoop, PostOutcome, ShardCommitment};

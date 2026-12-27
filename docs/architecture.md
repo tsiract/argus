@@ -87,6 +87,10 @@ pub trait PeerNetwork {
   `CapacityExceeded` — the "throw an error if there's not enough space" requirement.
 - [`ContentStore`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/cas.rs)
   is a hash-verified content-addressed store: reads re-check the BLAKE3 hash on the way out.
+- [`DiskStore`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/disk.rs)
+  is the durable form of the same contract: a sharded blob tree with atomic, crash-safe
+  writes and a manifest, so the store survives a restart (and rebuilds itself from the blob
+  tree if the manifest is lost).
 - [`erasure`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/erasure.rs)
   splits a blob into `10 + 4` Reed–Solomon-style shards.
 - [`proofs`](file:///Users/daisoncarino/Projects/p2p-search/crates/argus-storage/src/proofs.rs)

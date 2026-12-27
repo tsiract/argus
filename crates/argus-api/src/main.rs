@@ -14,7 +14,7 @@
 //!   breakdown so the ranking is inspectable.
 //!
 //! HTTP surface (v1):
-//! - `GET  /health`              liveness + protocol version
+//! - `GET  /health`              liveness + protocol version + network identity
 //! - `GET  /stats`               index size (documents, terms, postings, sites, feeds)
 //! - `GET  /metrics`             runtime counters (requests, rate limits, cache, faults)
 //! - `GET  /search?q=&limit=`    rank a query against the local index
@@ -38,6 +38,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use argus_core::PROTOCOL_VERSION;
 use argus_crawler::{FeedItem, FeedSubscription, parse_feed};
+use argus_net::GenesisSpec;
 use argus_query::Component;
 use axum::extract::{ConnectInfo, Query as AxumQuery, Request, State};
 use axum::http::{HeaderValue, StatusCode};
@@ -72,6 +73,12 @@ struct Cli {
     /// Rate-limit window, in seconds.
     #[arg(long, env = "ARGUS_RATE_WINDOW_SECS", default_value_t = 60)]
     rate_window_secs: u64,
+
+    /// Network (genesis) to join. `argus-mainnet` is the canonical network;
+    /// any other value is a throwaway local network. Nodes that pass the same
+    /// value share an identity — the basis of the local devnet.
+    #[arg(long, env = "ARGUS_NETWORK", default_value = "argus-mainnet")]
+    network: String,
 }
 
 /// Shared server state: the single local engine, an outbound HTTP client, the
@@ -82,6 +89,9 @@ struct AppState {
     http: reqwest::Client,
     limiter: Arc<Mutex<RateLimiter>>,
     metrics: Arc<Metrics>,
+    /// The genesis this node joined; its `network_id` is the shared identity a
+    /// devnet asserts.
+    genesis: Arc<GenesisSpec>,
 }
 
 /// A JSON error body with an HTTP status.
@@ -234,6 +244,11 @@ struct MetricsResponse {
     index_root: String,
     /// Protocol version.
     protocol_version: u32,
+    /// Network (genesis) this node joined.
+    network: String,
+    /// Short hex identity of the joined network — the value a devnet asserts is
+    /// identical across every node.
+    network_id: String,
 }
 
 /// Body for `/index`.
@@ -350,7 +365,13 @@ async fn main() -> Result<()> {
         http,
         limiter: Arc::new(Mutex::new(limiter)),
         metrics: Arc::new(Metrics::new()),
+        genesis: Arc::new(genesis_for(&cli.network)),
     };
+    tracing::info!(
+        network = %state.genesis.name,
+        network_id = %state.genesis.network_id,
+        "joined network"
+    );
 
     let index_html = std::path::Path::new(&cli.web_dir).join("index.html");
     let static_files = ServeDir::new(&cli.web_dir).fallback(ServeFile::new(index_html));
@@ -422,12 +443,14 @@ async fn rate_limit(
 }
 
 /// Liveness probe.
-async fn health() -> Json<serde_json::Value> {
+async fn health(State(state): State<AppState>) -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "status": "ok",
         "service": "argus-api",
         "mode": "local",
         "protocol_version": PROTOCOL_VERSION,
+        "network": state.genesis.name,
+        "network_id": state.genesis.network_id.to_string(),
     }))
 }
 
@@ -467,6 +490,8 @@ async fn metrics(State(state): State<AppState>) -> Json<MetricsResponse> {
         postings: s.postings,
         index_root: s.index_root,
         protocol_version: PROTOCOL_VERSION,
+        network: state.genesis.name.clone(),
+        network_id: state.genesis.network_id.to_string(),
     })
 }
 
@@ -760,6 +785,21 @@ fn now_unix() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+/// Resolve the genesis a node joins from its `--network` name.
+///
+/// The reserved name `argus-mainnet` yields the canonical [`GenesisSpec::mainnet`];
+/// any other name yields a throwaway [`GenesisSpec::local`] whose identity is
+/// derived from the name. Two nodes therefore share a network — the devnet's
+/// "shared genesis" — exactly when they are given the same name.
+fn genesis_for(network: &str) -> GenesisSpec {
+    let mainnet = GenesisSpec::mainnet();
+    if network == mainnet.name {
+        mainnet
+    } else {
+        GenesisSpec::local(network)
+    }
 }
 
 fn init_tracing() {

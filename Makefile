@@ -13,6 +13,7 @@
 #   make lint       fmt + clippy (deny warnings) — the CI gate
 #   make docker     alias for `make build`
 #   make up / down  bring the local compose cluster up/down
+#   make devnet     spin N nodes sharing a genesis and query across them (N=3)
 #
 # Dev builds use LLVM on the stable toolchain. If you run a nightly toolchain
 # with the Cranelift component installed, `make dev CRANELIFT=1` gives markedly
@@ -25,6 +26,8 @@ API_BIND     ?= 127.0.0.1:8080
 WEB_DIR      ?= web
 DATA_DIR     ?= ./argus-data
 RUST_LOG     ?= info
+# Number of nodes for `make devnet`.
+N            ?= 3
 
 # Container image. Defaults to GitHub Container Registry; override OWNER/IMAGE
 # to publish elsewhere. Ports and volume mirror the Dockerfile (EXPOSE/VOLUME).
@@ -50,7 +53,7 @@ DEV_RUSTFLAGS :=
 endif
 
 .DEFAULT_GOAL := help
-.PHONY: help dev serve build release push run test lint fmt check kill clean docker up down logs node api
+.PHONY: help dev serve build release push run test lint fmt check kill clean docker up down logs node api devnet
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -119,3 +122,6 @@ down: ## Stop the local compose cluster
 
 logs: ## Tail compose logs
 	docker compose logs -f
+
+devnet: ## Spin N local nodes sharing a genesis + query across them (N=3)
+	./scripts/devnet.sh $(N)

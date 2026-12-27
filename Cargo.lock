@@ -87,6 +87,7 @@ dependencies = [
  "argus-core",
  "argus-crawler",
  "argus-index",
+ "argus-net",
  "argus-query",
  "axum",
  "clap",

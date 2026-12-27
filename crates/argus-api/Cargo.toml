@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 argus-core.workspace = true
+argus-net.workspace = true
 argus-query.workspace = true
 argus-index.workspace = true
 argus-crawler.workspace = true

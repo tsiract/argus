@@ -63,6 +63,48 @@ services:
       - hoster-a
     restart: unless-stopped
 
+  # --- Local devnet profile ---------------------------------------------------
+  #   docker compose --profile devnet up --build
+  #
+  # Three independent search nodes that all join the *same* genesis, so every one
+  # derives the same NetworkId — verifiable on each node's /health and /metrics.
+  # `make devnet` runs the equivalent locally (no Docker) and queries across them.
+  node-1:
+    image: argus:local
+    container_name: argus-node-1
+    entrypoint: ["argus-api"]
+    command: ["--bind", "0.0.0.0:8080", "--network", "argus-devnet"]
+    environment:
+      RUST_LOG: info
+    ports:
+      - "8181:8080/tcp"
+    profiles: ["devnet"]
+    restart: unless-stopped
+
+  node-2:
+    image: argus:local
+    container_name: argus-node-2
+    entrypoint: ["argus-api"]
+    command: ["--bind", "0.0.0.0:8080", "--network", "argus-devnet"]
+    environment:
+      RUST_LOG: info
+    ports:
+      - "8182:8080/tcp"
+    profiles: ["devnet"]
+    restart: unless-stopped
+
+  node-3:
+    image: argus:local
+    container_name: argus-node-3
+    entrypoint: ["argus-api"]
+    command: ["--bind", "0.0.0.0:8080", "--network", "argus-devnet"]
+    environment:
+      RUST_LOG: info
+    ports:
+      - "8183:8080/tcp"
+    profiles: ["devnet"]
+    restart: unless-stopped
+
 volumes:
   argus-a-data:
   # argus-b-data:

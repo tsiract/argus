@@ -5,8 +5,8 @@ working single node and a public, multi-operator network — so the frontier the
 [security scorecard](../docs/security.md#7-how-secured-is-argus-today--the-honest-scorecard)
 calls *"verifiable-storage research prototype"* becomes one that is safe to run.
 
-**Status:** in progress — slices 1–4 (**API abuse resistance**, **cross-node
-determinism**, **fuzzing**, **observability**) landed and tested.
+**Status:** in progress — slices 1–5 (**API abuse resistance**, **cross-node
+determinism**, **fuzzing**, **observability**, **local devnet**) landed and tested.
 
 ## Deliverables
 
@@ -46,8 +46,13 @@ determinism**, **fuzzing**, **observability**) landed and tested.
   (`argus-api/src/metrics.rs`, `argus-cli` `doctor`). `/health` and `/metrics`
   are exempt from the rate limiter so an operator can always scrape a saturated
   node.
-- [ ] **Local devnet:** one command (or compose profile) to spin N nodes with a
-  shared genesis and a scripted query across them.
+- [x] **Local devnet:** `make devnet` (or `docker compose --profile devnet up`)
+  spins N `argus-api` nodes on one shared genesis and runs a scripted query across
+  them. Nodes join a network through a new `--network` flag and each derives the
+  same `argus_net::NetworkId`, surfaced on `/health` and `/metrics`;
+  `scripts/devnet.sh` waits for health, seeds one corpus into every node, queries
+  the term across the whole devnet, and asserts every node agrees on the network
+  id and the top hit.
 - [ ] **Frozen parameters:** reconcile every protocol constant in code with the
   white paper; freeze and document the v1 set.
 - [ ] **External audit:** schedule an independent review of the proof and

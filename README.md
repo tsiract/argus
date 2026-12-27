@@ -92,6 +92,8 @@ Run a whole local network with Docker:
 make build     # build the container image (ghcr.io/tsiract/argus)
 make up        # docker compose up --build -d
 make down
+
+make devnet    # N nodes on one shared genesis, with a query across them (N=3)
 ```
 
 Publish the image to the GitHub Container Registry (needs `docker login ghcr.io`):

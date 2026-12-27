@@ -15,7 +15,7 @@
 
 use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 
-use argus_core::crypto::{Hash, Signer as SignerTrait};
+use argus_core::crypto::{Hash, Signer as SignerTrait, Verifier as VerifierTrait};
 use argus_core::ids::NodeId;
 
 /// Bytes in an Ed25519 public key / secret seed.
@@ -109,6 +109,16 @@ impl Ed25519Verifier {
     #[must_use]
     pub fn node_id(&self) -> NodeId {
         NodeId(Hash::of(&self.key.to_bytes()))
+    }
+}
+
+impl VerifierTrait for Ed25519Verifier {
+    fn node_id(&self) -> NodeId {
+        Ed25519Verifier::node_id(self)
+    }
+
+    fn verify(&self, message: &[u8], signature: &[u8]) -> bool {
+        Ed25519Verifier::verify(self, message, signature)
     }
 }
 

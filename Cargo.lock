@@ -126,6 +126,7 @@ dependencies = [
  "argus-core",
  "argus-econ",
  "argus-index",
+ "argus-net",
  "argus-query",
  "argus-reputation",
 ]

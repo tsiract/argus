@@ -89,15 +89,16 @@ Each row is an attacker goal and the mechanism that answers it, with how far it 
 | Merkle tree + inclusion proofs | real, tested (tamper fails) | **Shipped** |
 | **Digital signatures** | real Ed25519 (`ed25519-dalek`) behind the `Signer` seam | **Shipped** ([signer.rs](../crates/argus-net/src/signer.rs)) |
 
-Signatures are real and **verified** on the two paths that gate trust: the
+Signatures are real and **verified** on every path that gates trust: the
 [handshake](../crates/argus-net/src/handshake.rs) proves a peer holds the key behind the
-`NodeId` it claims (network-gated, anti-replay), and PoC admission verifies a
-[`CrawledDoc`](../crates/argus-crawler/src/poc.rs) against its declared crawler. **The
-remaining gap is narrower:** the `signature: Vec<u8>` payload fields on `Receipt` and
-`SnapshotCommit` are not yet checked *byte-for-byte* —
-[`Committee::verify_commit`](../crates/argus-consensus/src/lib.rs) confirms the *signer IDs*
-carry quorum stake, but does not verify the signature bytes over the commit digest. Identity
-is bound to connections; it is not yet bound to every payload.
+`NodeId` it claims (network-gated, anti-replay), PoC admission verifies a
+[`CrawledDoc`](../crates/argus-crawler/src/poc.rs) against its declared crawler, and
+[`Committee::verify_commit`](../crates/argus-consensus/src/lib.rs) now checks the
+`SnapshotCommit` `signature: Vec<u8>` bytes against each co-signer's public key over the
+commit digest — a commit that names enough signer IDs but carries forged bytes is rejected,
+not trusted. **The remaining gap is narrow:** the `Receipt.signature` payload field is still
+not checked byte-for-byte. Identity is bound to connections, to a `CrawledDoc`, and to a
+`SnapshotCommit`; a `Receipt` is not yet.
 
 ---
 
@@ -150,8 +151,8 @@ adjudication is needed.
 | Erasure durability | **Present** — systematic Reed–Solomon `10+4`; rebuilds from any `10` of `14` (tested) |
 | Ranking manipulation resistance | **Partial** — client re-ranks, but trust/quality not yet on the wire |
 | Sybil resistance | **Present** — stake-gated + registration PoW ticket (both shipped & tested) |
-| Byzantine consensus safety | **Prototype** — quorum math exists; no BFT round protocol, no seed generation, commit signature bytes not checked |
-| Identity authentication | **Present** — Ed25519 identities; handshake + PoC admission verify signatures; commit-payload bytes not yet checked |
+| Byzantine consensus safety | **Prototype** — quorum math **and** commit-signature-byte verification exist; no BFT round protocol, no seed generation |
+| Identity authentication | **Present** — Ed25519 identities; handshake, PoC admission, and commit co-signatures all verify the bytes; only `Receipt.signature` is not yet checked |
 | Fault enforcement (slashing) | **Present** — `EpochLoop::settle` seizes the whole stake of provably faulty nodes (tested); the live node loop is not yet running |
 | Transport security | **Partial** — the QUIC wire ships (`Libp2pNetwork`) with live discovery; the daemon's per-request serving half is not wired |
 | DoS / abuse resistance | **Partial** — per-client fixed-window rate limiting on `argus-api` (`429` + `Retry-After`); the p2p transport now caps connections per peer and per subnet (anti-eclipse) |
@@ -159,11 +160,11 @@ adjudication is needed.
 
 **Bottom line:** the *verification* core is genuinely strong — data integrity and the
 storage proofs are real, tested, and reduce cheating to a falsifiable statement — and the
-*identity* and *enforcement* layers are now substantially real too: Ed25519 identities, the
-signed handshake, the registration PoW ticket, and stake slashing all ship and are tested.
-The frontier has moved to the **network**: the live fault-detection loop,
-commit-payload signature verification, and the BFT round protocol are the outstanding pieces
-(the QUIC transport itself now ships).
+*identity*, *consensus*, and *enforcement* layers are now substantially real too: Ed25519
+identities, the signed handshake, the registration PoW ticket, cryptographic commit-signature
+verification, and stake slashing all ship and are tested. The frontier has moved to the
+**network**: the live fault-detection loop, epoch seed generation, and the BFT round protocol
+are the outstanding pieces (the QUIC transport itself now ships).
 Treat Argus today as a **verifiable-storage research prototype with a real crypto core**, not
 yet a hardened network.
 
@@ -173,10 +174,12 @@ yet a hardened network.
 
 Ordered roughly by security impact:
 
-1. **Commit-payload signature verification** — Ed25519 exists and is verified on the handshake
-   and PoC-admission paths, but `Committee::verify_commit` checks only that the *signer IDs*
-   carry quorum, not the signature bytes over the commit digest
-   ([lib.rs](../crates/argus-consensus/src/lib.rs)) (§4).
+1. ~~**Commit-payload signature verification**~~ — **closed (P8).** Ed25519 exists and is
+   verified on the handshake and PoC-admission paths, and
+   [`Committee::verify_commit`](../crates/argus-consensus/src/lib.rs) **now verifies the co-signer
+   signature bytes** over the commit digest against a caller-supplied
+   [`Verifier`](../crates/argus-core/src/crypto.rs) registry, on top of the signer-ID quorum check.
+   The one payload `signature` field still unchecked is `Receipt`'s (§4).
 2. **Live fault-detection loop** — slashing *execution* ships and is tested
    ([`EpochLoop::settle`](../crates/argus-consensus/src/epoch.rs) seizes the whole stake of a
    provably faulty node), but no running node yet detects faults over the wire and calls it —

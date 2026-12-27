@@ -47,7 +47,8 @@ by *stake-weighted sampling*, not by top-N score — see the white paper §9 and
   `quorum_fraction`.
 - **Safety:** with `f` Byzantine weight, safety holds while `f < ⅓`
   ([`Committee::verify_commit`](../crates/argus-consensus/src/lib.rs)
-  recomputes the signed weight).
+  recomputes the signed weight **and** verifies each co-signer's signature bytes over the
+  commit digest).
 - **Liveness:** commits require `≥ ⅔` participating weight. Genesis runs `k=3`, so
   `2/3` of 3 = 2 signatures — the smallest workable quorum.
 

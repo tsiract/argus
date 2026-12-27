@@ -74,9 +74,10 @@ the native OBOL — a bolt-on, not part of the protocol, and Argus itself has no
 | Signed handshake (identity bound to connection) | **Shipped** — [handshake.rs](../crates/argus-net/src/handshake.rs) |
 | Registration PoW ticket | **Shipped** — [ticket.rs](../crates/argus-reputation/src/ticket.rs) |
 | OBOL token, supply cap, emission | **Shipped** — [token.rs](../crates/argus-econ/src/token.rs) |
-| Commit signatures *cryptographically verified* | **Not wired** — `verify_commit` checks signer IDs carry quorum, not the signature bytes ([consensus/lib.rs](../crates/argus-consensus/src/lib.rs)); tracked as [08 · P8](../plans/08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps) |
+| Commit signatures *cryptographically verified* | **Shipped** — `verify_commit` checks the signer-ID quorum **and** verifies each co-signer's signature bytes over the commit digest ([consensus/lib.rs](../crates/argus-consensus/src/lib.rs)) |
 
 > **Docs reconciled.** [security.md](security.md) is the shipped-vs-designed scorecard; its
-> §4/§7 now match this page (Ed25519, the handshake, the PoW ticket, and stake slashing all
-> ship). The one piece still open on both pages is *commit-payload signature verification* —
-> `verify_commit` checks that signer IDs carry quorum, not the signature bytes.
+> §4/§7 now match this page (Ed25519, the handshake, the PoW ticket, stake slashing, and
+> commit-signature verification all ship). The one identity-in-payload piece still open on
+> both pages is `Receipt.signature` — a signed proof-of-service receipt whose bytes are not
+> yet checked.

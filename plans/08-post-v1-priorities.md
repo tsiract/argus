@@ -4,7 +4,8 @@
 > join** are next.
 
 Phases 01–07 are complete (`72 / 72`) and every tracked task is checked
-([00-roadmap.md](00-roadmap.md)). **P1–P7 have since shipped.** What remains is mostly
+([00-roadmap.md](00-roadmap.md)). **P1–P7 have since shipped**, and **P8 is in progress**
+(commit-signature verification landed first). What remains is mostly
 **connecting real machines** and **making hosting worth someone's disk** — plus a smaller set
 of protocol gaps the network surface exposes (P8). This plan takes the honest priority order
 and the hoster-attraction picture and works them into ordered, shippable slices.
@@ -212,8 +213,13 @@ flowchart LR
   - [ ] `argus-node` — serve the **query-role API** (`TODO(api)`): stand up the daemon's own HTTP
     surface at `api_bind` (today that is the separate [`argus-api`](../crates/argus-api) binary) —
     this is also the vehicle for **P6**'s `/rewards` and for [audit-gap (iv)](00-roadmap.md#audit-gaps--status).
-  - [ ] `argus-consensus` — **verify commit signature bytes** over the commit digest, not only the
+  - [x] `argus-consensus` — **verify commit signature bytes** over the commit digest, not only the
     signer-ID quorum ([lib.rs](../crates/argus-consensus/src/lib.rs); [security.md §8.1](../docs/security.md)).
+    **Shipped:** a new [`Verifier`](../crates/argus-core/src/crypto.rs) seam in `argus-core` (the
+    verify-only counterpart of `Signer`) lets `Committee::verify_commit` check each co-signer's
+    signature bytes over `SnapshotCommit::digest()` against a caller-supplied peer-key registry,
+    rejecting a commit that names enough signer IDs but carries forged bytes; `EpochLoop` gained
+    `propose` (the unsigned commit) and its `commit` now takes the verifiers.
   - [ ] `argus-consensus` — **epoch seed generation**: an unpredictable committee/challenge seed
     ([security.md §8.3](../docs/security.md)).
   - [ ] `argus-consensus` — a **BFT round protocol** (propose/vote/commit) behind the existing

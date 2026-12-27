@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use argus_core::Result;
 use argus_core::config::BootstrapPhase;
-use argus_core::crypto::Hash;
+use argus_core::crypto::{Hash, Verifier};
 use argus_core::ids::{NodeId, ShardId};
 use argus_core::merkle::MerkleTree;
 use argus_core::time::Epoch;
@@ -284,25 +284,42 @@ impl EpochLoop {
         self.book = MeterBook::new(next);
     }
 
+    /// The **unsigned** commit proposed for this epoch: the folded `index_root`
+    /// paired with the current `stake_root` and the settled `settlement_root`,
+    /// with no signatures yet.
+    ///
+    /// This is what co-signers sign: each validator signs the proposed commit's
+    /// [`digest`](SnapshotCommit::digest), and the collected signatures go back
+    /// into [`commit`](Self::commit).
+    #[must_use]
+    pub fn propose(&self, index: &EpochIndex, settlement: &Settlement) -> SnapshotCommit {
+        let mut builder = SnapshotBuilder::new(settlement.epoch());
+        builder.absorb(index);
+        builder.finalize(self.stakes.root(), settlement.root(), Vec::new())
+    }
+
     /// Co-sign and finalize the epoch's commit.
     ///
     /// Folds `index` into the `index_root`, pairs it with the current
-    /// `stake_root` and the settled `settlement_root`, then verifies that
-    /// `signatures` carry committee quorum before returning the commit.
+    /// `stake_root` and the settled `settlement_root`, attaches `signatures`,
+    /// then verifies that they carry committee quorum **and** verify
+    /// cryptographically over the commit digest (against `verifiers`) before
+    /// returning the commit.
     ///
     /// # Errors
-    /// [`argus_core::ArgusError::InvalidProof`] if the signatures lack quorum.
+    /// [`argus_core::ArgusError::InvalidProof`] if the signatures lack quorum or
+    /// any signature fails to verify.
     pub fn commit(
         &self,
         committee: &Committee,
         index: &EpochIndex,
         settlement: &Settlement,
         signatures: Vec<(NodeId, Vec<u8>)>,
+        verifiers: &[&dyn Verifier],
     ) -> Result<SnapshotCommit> {
-        let mut builder = SnapshotBuilder::new(settlement.epoch());
-        builder.absorb(index);
-        let commit = builder.finalize(self.stakes.root(), settlement.root(), signatures);
-        committee.verify_commit(&commit)?;
+        let mut commit = self.propose(index, settlement);
+        commit.signatures = signatures;
+        committee.verify_commit(&commit, verifiers)?;
         Ok(commit)
     }
 }
@@ -434,39 +451,80 @@ mod tests {
 
     #[test]
     fn commit_requires_quorum_and_binds_three_roots() {
-        let validators = vec![
-            crate::Validator {
-                id: node(1),
+        use argus_core::crypto::Signer as _;
+
+        // Three committee members with real Ed25519 keys: a signer holds the
+        // secret, a verifier checks a peer's signatures.
+        let signers: Vec<argus_net::Ed25519Signer> = (1u8..=3)
+            .map(|s| argus_net::Ed25519Signer::from_seed(&[s; 32]))
+            .collect();
+        let verifiers: Vec<argus_net::Ed25519Verifier> =
+            signers.iter().map(|k| k.verifying_key()).collect();
+        let ids: Vec<NodeId> = verifiers.iter().map(|v| v.node_id()).collect();
+        let validators: Vec<crate::Validator> = ids
+            .iter()
+            .map(|id| crate::Validator {
+                id: *id,
                 stake: 100,
-            },
-            crate::Validator {
-                id: node(2),
-                stake: 100,
-            },
-            crate::Validator {
-                id: node(3),
-                stake: 100,
-            },
-        ];
+            })
+            .collect();
         let committee = Committee::new(validators, crate::QUORUM_FRACTION);
+        let verify_all: Vec<&dyn Verifier> = verifiers.iter().map(|v| v as &dyn Verifier).collect();
 
         let mut economy = loop_for(4);
         economy.record(node(1), &storage(1_000));
         let settlement = economy.settle(&[]).unwrap();
         let index = index_with_docs();
 
-        // Below quorum: rejected.
-        let thin = vec![(node(1), vec![0u8])];
+        // The digest every co-signer signs.
+        let digest = economy.propose(&index, &settlement).digest().0;
+        let sig = |i: usize| signers[i].sign(&digest);
+
+        // Below quorum: rejected (one signer of three).
+        let thin = vec![(ids[0], sig(0))];
         assert!(
             economy
-                .commit(&committee, &index, &settlement, thin)
+                .commit(&committee, &index, &settlement, thin, &verify_all)
                 .is_err()
         );
 
-        // At quorum: accepted, and all three roots are bound.
-        let ample = vec![(node(1), vec![1u8]), (node(2), vec![2u8])];
+        // Quorum of ids, but one signature forged: rejected on the bytes.
+        let mut forged = sig(1);
+        forged[0] ^= 0xff;
+        let bad = vec![(ids[0], sig(0)), (ids[1], forged)];
+        assert!(
+            economy
+                .commit(&committee, &index, &settlement, bad, &verify_all)
+                .is_err()
+        );
+
+        // Quorum, but a signature over the wrong message: rejected.
+        let wrong = signers[1].sign(b"a different epoch entirely");
+        let mis = vec![(ids[0], sig(0)), (ids[1], wrong)];
+        assert!(
+            economy
+                .commit(&committee, &index, &settlement, mis, &verify_all)
+                .is_err()
+        );
+
+        // Quorum, but a signer the caller has no verifier for: rejected.
+        let quorum_two = vec![(ids[0], sig(0)), (ids[1], sig(1))];
+        let only_first: Vec<&dyn Verifier> = vec![&verifiers[0]];
+        assert!(
+            economy
+                .commit(
+                    &committee,
+                    &index,
+                    &settlement,
+                    quorum_two.clone(),
+                    &only_first
+                )
+                .is_err()
+        );
+
+        // At quorum with real signatures: accepted, and all three roots are bound.
         let commit = economy
-            .commit(&committee, &index, &settlement, ample)
+            .commit(&committee, &index, &settlement, quorum_two, &verify_all)
             .unwrap();
         assert_eq!(commit.epoch, Epoch(4));
         assert_eq!(commit.stake_root, economy.stakes().root());

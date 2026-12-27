@@ -79,20 +79,22 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
 
 ## Current work
 
-- Module: **post-v1 P7 — network hardening — done.** The in-repo v1 arc (phases
-  01–07) is unchanged at `72 / 72`; post-v1 work is tracked separately and does not move that tally.
-- Task: none in flight — last finished was **P7**: `argus-net` gained an anti-eclipse
-  **per-subnet admission cap** (`SubnetId` / `admit` / `disconnect` in
-  [discovery.rs](../crates/argus-net/src/discovery.rs)) applied at the transport (subnet derived
-  from the peer address, IPv4 `/24` · IPv6 `/48`) plus **diverse bootstrap** ordering
-  ([seeds.rs](../crates/argus-net/src/seeds.rs)) and a `connection_limits::Behaviour` DoS floor;
-  `argus-reputation` pinned a sustainable registration-PoW **difficulty band**
-  ([ticket.rs](../crates/argus-reputation/src/ticket.rs)). Proven over the real QUIC wire by
-  `libp2p_transport::tests::the_diversity_cap_refuses_an_eclipse_over_the_wire`.
+- Module: **post-v1 P8 — node serving loop + open protocol gaps — in progress.** The in-repo v1
+  arc (phases 01–07) is unchanged at `72 / 72`; post-v1 work is tracked separately and does not
+  move that tally.
+- Task: none in flight — last finished was **P8 slice 1** (commit-signature verification):
+  `argus-core` gained a [`Verifier`](../crates/argus-core/src/crypto.rs) seam (the verify-only
+  counterpart of `Signer`), and
+  [`Committee::verify_commit`](../crates/argus-consensus/src/lib.rs) now checks each co-signer's
+  signature bytes over `SnapshotCommit::digest()` against a peer-key registry — not only the
+  signer-ID quorum. `EpochLoop` gained `propose` (the unsigned commit) and its `commit` takes the
+  verifiers. Proven by `epoch::tests::commit_requires_quorum_and_binds_three_roots` (forged bytes,
+  wrong-message, and missing-verifier cases all rejected).
 - State: idle
-- Next action: **post-v1 P8 — node serving loop + open protocol gaps** (the daemon's per-request
-  Query/Challenge/`CrawledDoc` handlers) per
-  [08-post-v1-priorities.md](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps).
+- Next action: **post-v1 P8** — the remaining tasks: the live node loop / PoSt fault sweep, the
+  daemon's per-request Query/Challenge/`CrawledDoc` handlers, the daemon's own query-role API at
+  `api_bind`, epoch seed generation, the BFT round protocol, and the cross-crawler PoC resolver —
+  per [08-post-v1-priorities.md](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps).
   The in-repo v1 arc is done (`72 / 72`); the auditor's sign-off remains out-of-band.
 
 ### Audit gaps — status

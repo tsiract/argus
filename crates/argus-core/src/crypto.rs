@@ -66,6 +66,23 @@ pub trait Signer {
     fn node_id(&self) -> crate::ids::NodeId;
 }
 
+/// Something that can check detached signatures for a known public identity —
+/// the verify-only counterpart of [`Signer`].
+///
+/// A node keeps one of these per *peer*, so it can check a peer's signatures
+/// (handshakes, `CrawledDoc`s, and — via [`argus-consensus`] — committee
+/// co-signatures on a `SnapshotCommit`) without ever holding the peer's secret.
+/// Like [`Signer`], it stays here so `argus-core` never depends on the concrete
+/// scheme.
+///
+/// [`argus-consensus`]: https://docs.rs/argus-consensus
+pub trait Verifier {
+    /// The identity a signature must belong to.
+    fn node_id(&self) -> crate::ids::NodeId;
+    /// Verify a detached signature over `message`.
+    fn verify(&self, message: &[u8], signature: &[u8]) -> bool;
+}
+
 /// Merkle inclusion proof placeholder shared by index and storage proofs.
 ///
 /// The concrete verification lives in `argus-index` (for SMT proofs) and

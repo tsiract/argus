@@ -13,6 +13,7 @@ argus-econ.workspace = true
 argus-index.workspace = true
 
 [dev-dependencies]
+argus-net.workspace = true
 argus-reputation.workspace = true
 argus-query.workspace = true
 

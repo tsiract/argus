@@ -74,7 +74,9 @@ plan when they become necessary; **shipped** entries are struck through and kept
 - **Payment channels** — off-chain micro-payments for high-frequency retrieval.
 - ~~**Commit-signature verification** — `Committee::verify_commit` should check the signature bytes,
   not only the signer-ID quorum.~~
-      Promoted to [08 · P8](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps).
+      **Shipped** ([08 · P8](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps)):
+      `verify_commit` now verifies each co-signer's bytes over the commit digest
+      ([lib.rs](../crates/argus-consensus/src/lib.rs)).
 - ~~**Epoch seed generation** — an unpredictable committee/challenge seed.~~
       Promoted to [08 · P8](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps).
 - ~~**BFT round protocol** — propose/vote/commit behind the existing quorum math.~~

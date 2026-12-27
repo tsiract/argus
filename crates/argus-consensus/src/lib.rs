@@ -24,6 +24,7 @@ pub use epoch::{EpochLoop, Fault, FaultKind, Settlement};
 pub use seeds::{SEED_PRIVILEGE_STAKE, SeedSet};
 pub use snapshot::SnapshotBuilder;
 
+use argus_core::crypto::Verifier;
 use argus_core::ids::NodeId;
 use argus_core::time::Epoch;
 use argus_core::wire::SnapshotCommit;
@@ -97,18 +98,45 @@ impl Committee {
 
     /// Validate a signed snapshot commit against this committee.
     ///
+    /// Two independent checks, both required:
+    /// 1. the **signer ids** must carry quorum ([`has_quorum`](Self::has_quorum)), and
+    /// 2. every signature must **cryptographically verify** over the commit
+    ///    [`digest`](SnapshotCommit::digest) under the matching [`Verifier`] —
+    ///    so a commit naming enough signer ids but carrying forged bytes is
+    ///    rejected, not trusted.
+    ///
+    /// `verifiers` is the caller's registry of peer public keys; a signature
+    /// from an id with no verifier is a hard failure (we cannot check it).
+    ///
     /// # Errors
-    /// [`ArgusError::InvalidProof`] if quorum is not met; a future version also
-    /// verifies the signatures themselves.
-    pub fn verify_commit(&self, commit: &SnapshotCommit) -> Result<()> {
+    /// [`ArgusError::InvalidProof`] if quorum is not met, a signer has no
+    /// verifier, or any signature fails to verify over the digest.
+    pub fn verify_commit(
+        &self,
+        commit: &SnapshotCommit,
+        verifiers: &[&dyn Verifier],
+    ) -> Result<()> {
         let signers: Vec<NodeId> = commit.signatures.iter().map(|(id, _)| *id).collect();
-        if self.has_quorum(&signers) {
-            Ok(())
-        } else {
-            Err(ArgusError::InvalidProof {
+        if !self.has_quorum(&signers) {
+            return Err(ArgusError::InvalidProof {
                 subject: format!("snapshot {} lacks quorum", commit.epoch),
-            })
+            });
         }
+        let digest = commit.digest().0;
+        for (id, signature) in &commit.signatures {
+            let verifier = verifiers
+                .iter()
+                .find(|v| v.node_id() == *id)
+                .ok_or_else(|| ArgusError::InvalidProof {
+                    subject: format!("snapshot {}: no verifier for signer {id}", commit.epoch),
+                })?;
+            if !verifier.verify(&digest, signature) {
+                return Err(ArgusError::InvalidProof {
+                    subject: format!("snapshot {}: bad signature from {id}", commit.epoch),
+                });
+            }
+        }
+        Ok(())
     }
 }
 

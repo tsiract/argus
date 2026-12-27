@@ -6,10 +6,11 @@ reflect the code as it stands today (defaults are read from
 [`Makefile`](../Makefile)); treat the *minimum* column as the floor at which the
 process runs, and the *recommended* column as where it is comfortable.
 
-> Argus is early: the storage/proof core is real and tested, but the P2P service
-> loops and the node's own HTTP serving are still landing (see
+> Argus is early: the storage/proof core, the crypto (Ed25519 + signed handshake),
+> and the economy (staking/slashing) are real and tested, but the **P2P transport**
+> is still a mock (`MockNetwork`) — there is no live wire yet (see
 > [security.md](security.md)). The headroom below is for the intended workload,
-> not just the current stubs.
+> not just the current transport stub.
 
 ## At a glance
 
@@ -29,7 +30,7 @@ The table above is *sizing guidance*; these are *measurements* taken from the
 shipped image, so you can sanity-check the estimates. Measured with the
 `argus-api` container — the binary that actually serves a query path (index,
 ranking, rate limiter) — against a **203-document index** on a laptop. The P2P
-service loops are still stubs (see [security.md](security.md)), so this is the
+transport is still a mock (see [security.md](security.md)), so this is the
 **process + local-engine cost, not a network workload**.
 
 | State | Resident RAM (RSS) | CPU |

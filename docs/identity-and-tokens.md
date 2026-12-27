@@ -64,7 +64,7 @@ If an Ethereum-tradeable token is ever wanted, that is an **ERC-20 wrapper / bri
 the native OBOL — a bolt-on, not part of the protocol, and Argus itself has no VM
 ([WHITEPAPER §10](../WHITEPAPER.md)).
 
-## Status, and a note on the docs
+## Status
 
 | Piece | State |
 |---|---|
@@ -74,7 +74,7 @@ the native OBOL — a bolt-on, not part of the protocol, and Argus itself has no
 | OBOL token, supply cap, emission | **Shipped** — [token.rs](../crates/argus-econ/src/token.rs) |
 | Commit signatures *cryptographically verified* | **Not wired** — `verify_commit` checks signer IDs carry quorum, not the signature bytes ([consensus/lib.rs](../crates/argus-consensus/src/lib.rs)) |
 
-> **Stale doc, flagged.** [security.md](security.md) §4/§7 still say "no signature scheme
-> exists" and "PoW not implemented". Both predate the Ed25519 and ticket work and are now
-> inaccurate — the scheme and the ticket exist. Only the *commit-signature verification* on the
-> wire remains outstanding. This page reflects the code.
+> **Docs reconciled.** [security.md](security.md) is the shipped-vs-designed scorecard; its
+> §4/§7 now match this page (Ed25519, the handshake, the PoW ticket, and stake slashing all
+> ship). The one piece still open on both pages is *commit-payload signature verification* —
+> `verify_commit` checks that signer IDs carry quorum, not the signature bytes.

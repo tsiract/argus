@@ -60,13 +60,16 @@ than cooperating. Self-dealing is also excluded at settlement, so fake-work loop
 
 ## Status — and the load-bearing caveat
 
-Detection is **shipped and tested** for the storage proofs; *enforcement end-to-end is not*:
+Detection is **shipped and tested**, and settlement *execution* now ships too:
 
-- Faults (`PostFault`, query `Fault`) are **produced** by the sweeps but are **not yet fed into
-  `StakeTable::slash`** by a live settlement loop — detection exists, automatic execution does not.
-- All of this runs over the in-process **`MockNetwork`** today, so the *logic* is proven but the
-  *adversarial network timing* (unpredictable challenges, deadlines, silence) is not yet exercised
-  on a real wire.
+- [`EpochLoop::settle`](../crates/argus-consensus/src/epoch.rs) takes the faults the sweeps
+  produce (`PostFault`, query `Fault`), calls `StakeTable::slash` on each — seizing the **whole
+  stake** — and folds the result into the epoch's `settlement_root` (tested:
+  `faults_slash_the_full_stake_and_show_in_the_root`).
+- What is *not* wired is the **live node loop** that detects those faults over a real wire and
+  calls `settle`; everything runs over the in-process **`MockNetwork`** today, so the *logic* is
+  proven but the *adversarial network timing* (unpredictable challenges, deadlines, silence) is
+  not yet exercised on a real wire.
 
 The full shipped-vs-designed scorecard lives in [security.md §3](security.md) and
 [§5](security.md); the per-protocol specs are under [protocols/](protocols/README.md).

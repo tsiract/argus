@@ -32,7 +32,7 @@ Argus is built on one rule: **verify, don't trust.** A node never believes anoth
 | Assumption | Status |
 |---|---|
 | BLAKE3 is collision- and preimage-resistant | relied upon (standard) |
-| A signature scheme binds identities to messages | **the scheme is not yet implemented** (§4) |
+| A signature scheme binds identities to messages | **implemented** — Ed25519 ([signer.rs](../crates/argus-net/src/signer.rs)); commit-payload bytes not yet verified (§4) |
 | Byzantine committee weight is `< ⅓` of stake | design assumption (whitepaper §12.1) |
 | Honest majority of *stake*, not of *nodes* | by design — selection is stake-weighted |
 
@@ -48,7 +48,7 @@ An adversary may (whitepaper §12.1):
 - bribe or collude with up to `f < ⅓` of committee weight;
 - observe everything.
 
-It **cannot** forge BLAKE3 preimages or signatures (subject to §4 for the latter).
+It **cannot** forge BLAKE3 preimages or Ed25519 signatures — both are verified (§4).
 
 ---
 
@@ -65,14 +65,17 @@ Each row is an attacker goal and the mechanism that answers it, with how far it 
 | Manipulate ranking | client-side re-rank over proven features; hoster never sets the final score | [scatter.rs](../crates/argus-query/src/scatter.rs), [rank.rs](../crates/argus-query/src/rank.rs) | **Partial** (BM25 only on the wire) |
 | Link-farm gaming | content-hash-anchored trust graph (PageRank-style, zero baseline) | [trust.rs](../crates/argus-query/src/trust.rs) | **Partial** (graph core only) |
 | Bribe "the top 15" | stake-weighted **sampling**, not top-N; unpredictable until seed reveal | [select.rs](../crates/argus-reputation/src/select.rs) | **Shipped** (selection), seed origin **not wired** |
-| Sybil capture | minimum stake to answer + PoW at identity + recurring PoSt cost | [staking.rs](../crates/argus-econ/src/staking.rs) | **Partial** (stake gating; PoW not implemented) |
+| Sybil capture | minimum stake to answer + PoW at identity + recurring PoSt cost | [ticket.rs](../crates/argus-reputation/src/ticket.rs), [staking.rs](../crates/argus-econ/src/staking.rs) | **Shipped** (stake gating + registration PoW) |
 | Self-dealing inflation | settlement excludes self-consumption | [meter.rs](../crates/argus-econ/src/meter.rs) | **Partial** |
 | Fill a node's disk | `CapacityGuard` refuses writes when full | [capacity.rs](../crates/argus-storage/src/capacity.rs) | **Shipped** |
 | Serve corrupt bytes from disk | CAS re-verifies the hash on every read | [cas.rs](../crates/argus-storage/src/cas.rs) | **Shipped** |
 
-> **The load-bearing caveat.** Detection is built; *enforcement is not fully wired*. Faults
-> (`PostFault`, query `Fault`) are produced but not yet fed to `StakeTable::slash` — that
-> connection is the epoch settlement loop (§8).
+> **The load-bearing caveat.** Detection *and* settlement are built. `EpochLoop::settle`
+> ([epoch.rs](../crates/argus-consensus/src/epoch.rs)) takes the detected faults, calls
+> `StakeTable::slash` on each — seizing the node's **whole stake** — and folds the result
+> into the epoch's `settlement_root` (tested: `faults_slash_the_full_stake_and_show_in_the_root`).
+> What is *not* wired is the **live node loop** that detects faults over a real wire and calls
+> `settle`; today everything runs over the in-process `MockNetwork` (§8).
 
 ---
 
@@ -82,14 +85,17 @@ Each row is an attacker goal and the mechanism that answers it, with how far it 
 |---|---|---|
 | **BLAKE3-256** content hash | real (`blake3` crate) | **Shipped** |
 | Merkle tree + inclusion proofs | real, tested (tamper fails) | **Shipped** |
-| **Digital signatures** | `Signer` trait only — **no Ed25519/secp256k1 implementation exists** | **Not wired** |
+| **Digital signatures** | real Ed25519 (`ed25519-dalek`) behind the `Signer` seam | **Shipped** ([signer.rs](../crates/argus-net/src/signer.rs)) |
 
-**This is the single most important gap.** Wire messages (`Receipt`, `CrawledDoc`,
-`SnapshotCommit`) carry `signature: Vec<u8>` fields, but nothing verifies them:
-`Committee::verify_commit` checks that *signer IDs* carry quorum stake, not that the
-signature bytes are valid. Until a concrete signature scheme is wired, **peer identity is
-not cryptographically bound to messages** — the proofs below still hold (they are
-hash/Merkle based), but authorship and identity are not yet authenticated.
+Signatures are real and **verified** on the two paths that gate trust: the
+[handshake](../crates/argus-net/src/handshake.rs) proves a peer holds the key behind the
+`NodeId` it claims (network-gated, anti-replay), and PoC admission verifies a
+[`CrawledDoc`](../crates/argus-crawler/src/poc.rs) against its declared crawler. **The
+remaining gap is narrower:** the `signature: Vec<u8>` payload fields on `Receipt` and
+`SnapshotCommit` are not yet checked *byte-for-byte* —
+[`Committee::verify_commit`](../crates/argus-consensus/src/lib.rs) confirms the *signer IDs*
+carry quorum stake, but does not verify the signature bytes over the commit digest. Identity
+is bound to connections; it is not yet bound to every payload.
 
 ---
 
@@ -106,12 +112,13 @@ Every proof pairs with a penalty ("proof ⇒ penalty"). Faults currently *detect
   — "one copy claimed as several" (tested).
 - **Query proofs** — a hit whose Merkle inclusion fails against the committed
   `postings_root` ([lib.rs](../crates/argus-query/src/lib.rs)).
-- **PoC** — crawler-fetch disagreement — **spec only**; the wire type exists
-  ([wire.rs](../crates/argus-core/src/wire.rs))
-  but no verifier is implemented.
+- **PoC** — the *signature* half is shipped: [`Indexer::admit`](../crates/argus-crawler/src/poc.rs)
+  rejects a `CrawledDoc` whose signature fails against its declared crawler, and dedups by
+  content hash (tested). The *cross-crawler disagreement* resolver (two crawlers, one page, a
+  challenge window) is **spec only** ([proof-of-crawl.md](protocols/proof-of-crawl.md)).
 
-All of these reduce to hash/Merkle checks — objectively checkable, so no human adjudication
-is needed.
+All of these reduce to hash/Merkle/signature checks — objectively checkable, so no human
+adjudication is needed.
 
 ---
 
@@ -140,19 +147,22 @@ is needed.
 | Replication-inflation detection | **Present** — PoRep shared-tag detection (tested) |
 | Erasure durability | **Present** — systematic Reed–Solomon `10+4`; rebuilds from any `10` of `14` (tested) |
 | Ranking manipulation resistance | **Partial** — client re-ranks, but trust/quality not yet on the wire |
-| Sybil resistance | **Partial** — stake-gated; PoW identity ticket not implemented |
-| Byzantine consensus safety | **Prototype** — quorum math exists; no BFT protocol, no seed generation |
-| Identity authentication | **Weak** — signatures not implemented or verified |
-| Fault enforcement (slashing) | **Not wired** — detection exists, execution does not |
+| Sybil resistance | **Present** — stake-gated + registration PoW ticket (both shipped & tested) |
+| Byzantine consensus safety | **Prototype** — quorum math exists; no BFT round protocol, no seed generation, commit signature bytes not checked |
+| Identity authentication | **Present** — Ed25519 identities; handshake + PoC admission verify signatures; commit-payload bytes not yet checked |
+| Fault enforcement (slashing) | **Present** — `EpochLoop::settle` seizes the whole stake of provably faulty nodes (tested); the live node loop is not yet running |
 | Transport security | **Mock only** — libp2p is a stub |
 | DoS / abuse resistance | **Partial** — per-client fixed-window rate limiting on `argus-api` (`429` + `Retry-After`); no p2p-transport limits yet |
 | Operational visibility | **Present** — `GET /metrics` runtime counters (requests, rate-limited, searches, faults) + `argus doctor` wiring self-check ([metrics.rs](../crates/argus-api/src/metrics.rs)); `argus doctor` exits non-zero on a broken layer |
 
 **Bottom line:** the *verification* core is genuinely strong — data integrity and the
-storage proofs are real, tested, and reduce cheating to a falsifiable statement. The
-*enforcement* and *identity* layers are the frontier: signatures, slashing execution, the
-real transport, and the BFT loop are specified but not yet built. Treat Argus today as a
-**verifiable-storage research prototype**, not a hardened network.
+storage proofs are real, tested, and reduce cheating to a falsifiable statement — and the
+*identity* and *enforcement* layers are now substantially real too: Ed25519 identities, the
+signed handshake, the registration PoW ticket, and stake slashing all ship and are tested.
+The frontier has moved to the **network**: the real transport, the live fault-detection loop,
+commit-payload signature verification, and the BFT round protocol are the outstanding pieces.
+Treat Argus today as a **verifiable-storage research prototype with a real crypto core**, not
+yet a hardened network.
 
 ---
 
@@ -160,16 +170,22 @@ real transport, and the BFT loop are specified but not yet built. Treat Argus to
 
 Ordered roughly by security impact:
 
-1. **Signatures** — no concrete scheme; `Signer` trait unimplemented; wire signatures
-   unverified (§4).
-2. **Slashing execution** — `StakeTable::slash` is never called from a detected fault; no
-   settlement loop ([staking.rs](../crates/argus-econ/src/staking.rs)).
+1. **Commit-payload signature verification** — Ed25519 exists and is verified on the handshake
+   and PoC-admission paths, but `Committee::verify_commit` checks only that the *signer IDs*
+   carry quorum, not the signature bytes over the commit digest
+   ([lib.rs](../crates/argus-consensus/src/lib.rs)) (§4).
+2. **Live fault-detection loop** — slashing *execution* ships and is tested
+   ([`EpochLoop::settle`](../crates/argus-consensus/src/epoch.rs) seizes the whole stake of a
+   provably faulty node), but no running node yet detects faults over the wire and calls it —
+   that waits on the transport (item 5).
 3. **Epoch seed generation** — committee/challenge unpredictability needs an unpredictable
    seed; its origin is not implemented.
 4. **Real BFT consensus** — only quorum math; no propose/vote/commit rounds
    ([lib.rs](../crates/argus-consensus/src/lib.rs)).
 5. **libp2p transport** — `PeerNetwork` is a mock; the real backend returns `FeatureDisabled`.
-6. **PoC verifier** — proof-of-crawl is spec + wire type only.
+6. **Cross-crawler PoC resolver** — PoC *signature* admission is shipped
+   ([poc.rs](../crates/argus-crawler/src/poc.rs)); the two-crawler disagreement / challenge
+   window is spec only.
 7. **DoS surface** — the `argus-api` HTTP surface is rate-limited per client
    ([ratelimit.rs](../crates/argus-api/src/ratelimit.rs)),
    but the p2p transport has no connection/bandwidth limits yet.
@@ -204,9 +220,11 @@ reviewer needs to start, scoped so the review is bounded and reproducible. Engag
 reviewer and their sign-off are steps the maintainers initiate outside the repo; nothing here
 substitutes for that review.
 
-**Frozen reference.** Audit the tip of the `rust` branch at the parameter freeze — commit
-`d104af3`, where the §15 parameter set was frozen and pinned. Rebuild from that commit, not
-`main` (docs); any later change to a frozen constant is a hard fork by definition.
+**Frozen reference.** The §15 parameter set froze and was pinned at commit `d104af3`. Audit the
+**current tip** of the `rust` branch for the shipped surface — the crypto core grew *after* the
+freeze (the signed handshake landed in `e150397`), so a review pinned to `d104af3` alone would
+miss it. Use `d104af3` to confirm the frozen constants are unchanged; any later change to a
+frozen constant is a hard fork by definition.
 
 **In scope** — the trust-critical paths, each with the invariant a reviewer should try to break:
 
@@ -220,11 +238,13 @@ substitutes for that review.
 | Ledger arithmetic | no negative mint/credit; the supply cap is honoured | `argus-econ/src/{ledger,token,staking}.rs` |
 | Determinism | independent nodes agree byte-for-byte on selection and ranking | `argus-reputation/tests/determinism.rs`, `argus-query/tests/determinism.rs` |
 | API abuse | the limiter is bounded and cannot be memory-amplified | `argus-api/src/ratelimit.rs` |
+| Handshake authentication | a forged, replayed, or cross-network handshake is rejected before any payload is trusted | `argus-net/src/{handshake,signer}.rs` |
 
-**Explicitly out of scope** (specified, not built — see §4 and §8): concrete signatures and
-signature verification, slashing *execution*, epoch-seed generation, a real BFT loop, the
-libp2p transport, and the PoC verifier. Findings that reduce to these known gaps are expected;
-the audit's value is in the *shipped* verification core above.
+**Explicitly out of scope** (specified, not built — see §4 and §8): commit-payload signature
+*byte* verification, the live fault-detection loop, epoch-seed generation, a real BFT round
+protocol, the libp2p transport, and the cross-crawler PoC resolver. Findings that reduce to
+these known gaps are expected; the audit's value is in the *shipped* verification core above —
+now including the signed handshake, the registration PoW ticket, and stake slashing.
 
 **Reproduce the claims.**
 

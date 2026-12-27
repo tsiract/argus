@@ -18,11 +18,34 @@
 use crate::genesis::GenesisSpec;
 
 /// Every seed of `spec` as a dialable multiaddr, in bootstrap order: the direct
-/// seeds first, then the DNS seeds expanded to `/dnsaddr/<name>`.
+/// seeds and the expanded DNS seeds **interleaved** (one from each layer per
+/// step).
+///
+/// Interleaving is the *diverse bootstrapping* half of the anti-eclipse posture:
+/// draining the whole direct list — which an operator may run as a single subnet
+/// — before ever reaching the rotated DNS layer would let one subnet hand us our
+/// entire first-contact set. Alternating layers means the first few dials spread
+/// across both sources, and the per-[`SubnetId`](crate::SubnetId) admission cap
+/// does the rest.
 #[must_use]
 pub fn dial_targets(spec: &GenesisSpec) -> Vec<String> {
-    let mut targets = spec.seeds.clone();
-    targets.extend(spec.dns_seeds.iter().map(|name| dns_addr(name)));
+    let mut targets = Vec::with_capacity(spec.seeds.len() + spec.dns_seeds.len());
+    let mut direct = spec.seeds.iter();
+    let mut dns = spec.dns_seeds.iter();
+    loop {
+        let mut pushed = false;
+        if let Some(seed) = direct.next() {
+            targets.push(seed.clone());
+            pushed = true;
+        }
+        if let Some(name) = dns.next() {
+            targets.push(dns_addr(name));
+            pushed = true;
+        }
+        if !pushed {
+            break;
+        }
+    }
     targets
 }
 
@@ -67,6 +90,45 @@ mod tests {
         assert_eq!(
             dial_targets(&spec),
             vec!["/dns4/seed.argus.network/udp/4001/quic-v1".to_owned()]
+        );
+    }
+
+    #[test]
+    fn the_two_seed_layers_are_interleaved() {
+        let spec = GenesisSpec {
+            seeds: vec![
+                "/ip4/10.0.0.1/udp/4001/quic-v1".to_owned(),
+                "/ip4/10.0.0.2/udp/4001/quic-v1".to_owned(),
+            ],
+            dns_seeds: vec!["seed-a".to_owned(), "seed-b".to_owned()],
+            ..GenesisSpec::local("dev")
+        };
+        // One direct, one DNS, alternating — never draining a layer first.
+        assert_eq!(
+            dial_targets(&spec),
+            vec![
+                "/ip4/10.0.0.1/udp/4001/quic-v1".to_owned(),
+                "/dnsaddr/seed-a".to_owned(),
+                "/ip4/10.0.0.2/udp/4001/quic-v1".to_owned(),
+                "/dnsaddr/seed-b".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_uneven_seed_count_still_lists_every_seed() {
+        let spec = GenesisSpec {
+            seeds: vec!["/ip4/10.0.0.1/udp/4001/quic-v1".to_owned()],
+            dns_seeds: vec!["seed-a".to_owned(), "seed-b".to_owned()],
+            ..GenesisSpec::local("dev")
+        };
+        assert_eq!(
+            dial_targets(&spec),
+            vec![
+                "/ip4/10.0.0.1/udp/4001/quic-v1".to_owned(),
+                "/dnsaddr/seed-a".to_owned(),
+                "/dnsaddr/seed-b".to_owned(),
+            ]
         );
     }
 }

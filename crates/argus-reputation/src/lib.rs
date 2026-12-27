@@ -25,6 +25,7 @@ pub use book::{DEFAULT_DECAY, ReputationBook};
 pub use score::{NodeStats, ScoreWeights, reputation_score};
 pub use select::{Candidate, select_committee};
 pub use ticket::{
-    DEFAULT_TICKET_DIFFICULTY_BITS, MIN_ANSWER_STAKE_MICRO, RegistrationTicket, leading_zero_bits,
-    may_answer, may_register,
+    DEFAULT_TICKET_DIFFICULTY_BITS, MAX_TICKET_DIFFICULTY_BITS, MIN_ANSWER_STAKE_MICRO,
+    MIN_TICKET_DIFFICULTY_BITS, RegistrationTicket, clamp_difficulty, expected_work,
+    leading_zero_bits, may_answer, may_register,
 };

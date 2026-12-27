@@ -34,7 +34,7 @@ pub mod signer;
 #[cfg(feature = "libp2p")]
 pub mod libp2p_transport;
 
-pub use discovery::{DiscoveryConfig, DiscoveryService, PeerDirectory};
+pub use discovery::{Admit, DiscoveryConfig, DiscoveryService, PeerDirectory, SubnetId};
 pub use genesis::{GenesisSpec, NetworkId};
 pub use handshake::{HANDSHAKE_BYTES, HANDSHAKE_MAGIC, Handshake};
 pub use keyfile::load_or_create_signer;

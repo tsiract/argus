@@ -79,19 +79,21 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
 
 ## Current work
 
-- Module: **post-v1 P6 — hoster observability — done.** The in-repo v1 arc (phases
+- Module: **post-v1 P7 — network hardening — done.** The in-repo v1 arc (phases
   01–07) is unchanged at `72 / 72`; post-v1 work is tracked separately and does not move that tally.
-- Task: none in flight — last finished was **P6**: `argus-api`'s `GET /rewards` returns the
-  hoster's projected vs. settled earnings and health (uptime / PoSt pass-rate / slash), and
-  `argus hoster status` prints the same view from a terminal. Both render the shared
-  [`argus-econ::rewards`](../crates/argus-econ/src/rewards.rs) shape (`HosterRewards` /
-  `HosterHealth` / `HosterReport`), which keeps the projection labelled and separate from any
-  settled balance; self-hosted nodes settle nothing, so their earnings read as zero by design.
+- Task: none in flight — last finished was **P7**: `argus-net` gained an anti-eclipse
+  **per-subnet admission cap** (`SubnetId` / `admit` / `disconnect` in
+  [discovery.rs](../crates/argus-net/src/discovery.rs)) applied at the transport (subnet derived
+  from the peer address, IPv4 `/24` · IPv6 `/48`) plus **diverse bootstrap** ordering
+  ([seeds.rs](../crates/argus-net/src/seeds.rs)) and a `connection_limits::Behaviour` DoS floor;
+  `argus-reputation` pinned a sustainable registration-PoW **difficulty band**
+  ([ticket.rs](../crates/argus-reputation/src/ticket.rs)). Proven over the real QUIC wire by
+  `libp2p_transport::tests::the_diversity_cap_refuses_an_eclipse_over_the_wire`.
 - State: idle
-- Next action: **post-v1 P7 — network hardening** (anti-eclipse bootstrapping / peer eviction /
-  Kademlia hardening, registration-PoW difficulty tuning, and transport-level connection/bandwidth
-  limits) per [08-post-v1-priorities.md](08-post-v1-priorities.md). The in-repo v1 arc is done
-  (`72 / 72`); the auditor's sign-off remains out-of-band.
+- Next action: **post-v1 P8 — node serving loop + open protocol gaps** (the daemon's per-request
+  Query/Challenge/`CrawledDoc` handlers) per
+  [08-post-v1-priorities.md](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps).
+  The in-repo v1 arc is done (`72 / 72`); the auditor's sign-off remains out-of-band.
 
 ### Audit gaps — status
 
@@ -107,7 +109,7 @@ The post-audit review surfaced four gaps; none is a missing module task:
   wire (`Libp2pNetwork`) and live discovery (seeds → DNS → Kademlia DHT) now ship behind the
   `libp2p` feature; the daemon's per-request Query/Challenge/`CrawledDoc` handlers are the
   remaining piece — [08 · P8](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps)
-  ([plans/08-post-v1-priorities.md](08-post-v1-priorities.md), P1–P2 shipped).
+  ([plans/08-post-v1-priorities.md](08-post-v1-priorities.md), P1–P7 shipped).
 - **(iv) `argus-node --api-bind` is a forward-looking field.** Today the HTTP API/UI is served
   by the `argus-api` binary ([docs/requirements.md §Networking](../docs/requirements.md));
   the daemon's own query-role server lands with those request handlers —

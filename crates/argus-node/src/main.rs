@@ -458,6 +458,8 @@ async fn boot_network(cli: &Cli, config: &NodeConfig) -> Result<()> {
         network_id: genesis.network_id,
         identity_seed,
         listen,
+        // Anti-eclipse: cap peers sharing one subnet at the discovery default.
+        max_peers_per_subnet: 8,
     })
     .await
     .context("constructing the libp2p transport")?;

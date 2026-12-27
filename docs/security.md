@@ -66,6 +66,7 @@ Each row is an attacker goal and the mechanism that answers it, with how far it 
 | Link-farm gaming | content-hash-anchored trust graph (PageRank-style, zero baseline) | [trust.rs](../crates/argus-query/src/trust.rs) | **Partial** (graph core only) |
 | Bribe "the top 15" | stake-weighted **sampling**, not top-N; unpredictable until seed reveal | [select.rs](../crates/argus-reputation/src/select.rs) | **Shipped** (selection), seed origin **not wired** |
 | Sybil capture | minimum stake to answer + PoW at identity + recurring PoSt cost | [ticket.rs](../crates/argus-reputation/src/ticket.rs), [staking.rs](../crates/argus-econ/src/staking.rs) | **Shipped** (stake gating + registration PoW) |
+| Eclipse (own the peer set) | per-subnet admission cap + diverse bootstrap + peer eviction + transport connection caps | [discovery.rs](../crates/argus-net/src/discovery.rs), [libp2p_transport.rs](../crates/argus-net/src/libp2p_transport.rs) | **Shipped** (per-subnet cap enforced over the wire) |
 | Self-dealing inflation | settlement excludes self-consumption | [meter.rs](../crates/argus-econ/src/meter.rs) | **Partial** |
 | Fill a node's disk | `CapacityGuard` refuses writes when full | [capacity.rs](../crates/argus-storage/src/capacity.rs) | **Shipped** |
 | Serve corrupt bytes from disk | CAS re-verifies the hash on every read | [cas.rs](../crates/argus-storage/src/cas.rs) | **Shipped** |
@@ -153,7 +154,7 @@ adjudication is needed.
 | Identity authentication | **Present** — Ed25519 identities; handshake + PoC admission verify signatures; commit-payload bytes not yet checked |
 | Fault enforcement (slashing) | **Present** — `EpochLoop::settle` seizes the whole stake of provably faulty nodes (tested); the live node loop is not yet running |
 | Transport security | **Partial** — the QUIC wire ships (`Libp2pNetwork`) with live discovery; the daemon's per-request serving half is not wired |
-| DoS / abuse resistance | **Partial** — per-client fixed-window rate limiting on `argus-api` (`429` + `Retry-After`); no p2p-transport limits yet |
+| DoS / abuse resistance | **Partial** — per-client fixed-window rate limiting on `argus-api` (`429` + `Retry-After`); the p2p transport now caps connections per peer and per subnet (anti-eclipse) |
 | Operational visibility | **Present** — `GET /metrics` runtime counters (requests, rate-limited, searches, faults) + `argus doctor` wiring self-check ([metrics.rs](../crates/argus-api/src/metrics.rs)); `argus doctor` exits non-zero on a broken layer |
 
 **Bottom line:** the *verification* core is genuinely strong — data integrity and the
@@ -191,8 +192,10 @@ Ordered roughly by security impact:
    ([poc.rs](../crates/argus-crawler/src/poc.rs)); the two-crawler disagreement / challenge
    window is spec only.
 7. **DoS surface** — the `argus-api` HTTP surface is rate-limited per client
-   ([ratelimit.rs](../crates/argus-api/src/ratelimit.rs)),
-   but the p2p transport has no connection/bandwidth limits yet.
+   ([ratelimit.rs](../crates/argus-api/src/ratelimit.rs)), and the p2p transport now carries its own
+   floor: connection caps (`connection_limits`) plus the per-[`SubnetId`] anti-eclipse admission rule
+   ([discovery.rs](../crates/argus-net/src/discovery.rs)). Per-request **bandwidth** metering over the
+   wire is the remaining piece.
 8. **Query privacy** — queries are not yet blinded/oblivious.
 
 The backend circuits item 4 and the crawler item 6 beyond the shipped wire — plus the

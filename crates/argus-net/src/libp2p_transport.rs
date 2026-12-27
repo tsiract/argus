@@ -56,7 +56,7 @@ use argus_core::ids::{NodeId, ShardId};
 use argus_core::{ArgusError, Result};
 
 use crate::PeerNetwork;
-use crate::discovery::{DiscoveryConfig, DiscoveryService};
+use crate::discovery::{Admit, DiscoveryConfig, DiscoveryService, SubnetId};
 use crate::genesis::NetworkId;
 use crate::handshake::Handshake;
 use crate::signer::Ed25519Signer;
@@ -79,6 +79,12 @@ const BINDING_DOMAIN: &[u8] = b"argus-conn-binding-v1";
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 /// How long a connection may idle with no streams open before it is closed.
 const IDLE_CONNECTION_TIMEOUT: Duration = Duration::from_secs(60);
+/// Transport-level cap on simultaneous established connections (all peers).
+const MAX_ESTABLISHED_CONNECTIONS: u32 = 128;
+/// Transport-level cap on established connections to any single peer.
+const MAX_ESTABLISHED_PER_PEER: u32 = 2;
+/// Transport-level cap on connections still negotiating (incoming or outgoing).
+const MAX_PENDING_CONNECTIONS: u32 = 64;
 
 /// A broadcast received over gossipsub: the topic and the raw payload.
 type Broadcast = (String, Vec<u8>);
@@ -180,6 +186,9 @@ struct Behaviour {
     gossip: gossipsub::Behaviour,
     identify: libp2p::identify::Behaviour,
     kad: kad::Behaviour<MemoryStore>,
+    /// Transport-level connection caps: the wire's own DoS floor, below the
+    /// per-subnet diversity rule that [`DiscoveryService`] applies.
+    limits: libp2p::connection_limits::Behaviour,
 }
 
 impl Behaviour {
@@ -217,12 +226,20 @@ impl Behaviour {
             kad::Config::new(KAD_PROTOCOL),
         );
         kad.set_mode(Some(kad::Mode::Server));
+        let limits = libp2p::connection_limits::Behaviour::new(
+            libp2p::connection_limits::ConnectionLimits::default()
+                .with_max_established(Some(MAX_ESTABLISHED_CONNECTIONS))
+                .with_max_established_per_peer(Some(MAX_ESTABLISHED_PER_PEER))
+                .with_max_pending_incoming(Some(MAX_PENDING_CONNECTIONS))
+                .with_max_pending_outgoing(Some(MAX_PENDING_CONNECTIONS)),
+        );
         Ok(Self {
             handshake,
             wire,
             gossip,
             identify,
             kad,
+            limits,
         })
     }
 }
@@ -239,6 +256,10 @@ pub struct Libp2pConfig {
     pub identity_seed: [u8; 32],
     /// Multiaddrs to listen on (e.g. `/ip4/0.0.0.0/udp/4001/quic-v1`).
     pub listen: Vec<String>,
+    /// Upper bound on peers sharing one network subnet ([`SubnetId`], derived as
+    /// IPv4 `/24` or IPv6 `/48`) — the **anti-eclipse** cap. `0` disables it.
+    /// See [`DiscoveryConfig::max_peers_per_subnet`].
+    pub max_peers_per_subnet: usize,
 }
 
 /// A live libp2p-backed [`PeerNetwork`].
@@ -302,11 +323,13 @@ impl Libp2pNetwork {
             network_id: config.network_id,
             discovery: DiscoveryService::new(DiscoveryConfig {
                 network_id: config.network_id,
+                max_peers_per_subnet: config.max_peers_per_subnet,
                 ..DiscoveryConfig::default()
             }),
             signer,
             node_to_peer: Arc::clone(&node_to_peer),
             peer_to_node: HashMap::new(),
+            peer_subnet: HashMap::new(),
             pending_dials: HashMap::new(),
             pending_handshakes: HashMap::new(),
             pending_requests: HashMap::new(),
@@ -548,6 +571,9 @@ struct Driver {
     signer: Ed25519Signer,
     node_to_peer: Arc<Mutex<HashMap<NodeId, PeerId>>>,
     peer_to_node: HashMap<PeerId, NodeId>,
+    /// The subnet each connection's remote end sits in, captured when the
+    /// connection forms, so the handshake can apply the anti-eclipse cap.
+    peer_subnet: HashMap<PeerId, SubnetId>,
     pending_dials: HashMap<PeerId, oneshot::Sender<Result<NodeId>>>,
     pending_handshakes: HashMap<request_response::OutboundRequestId, PeerId>,
     pending_requests:
@@ -752,7 +778,18 @@ impl Driver {
         let local = *self.swarm.local_peer_id();
         handshake.verify(self.network_id, connection_binding(&local, &peer))?;
         let node = handshake.node_id();
-        self.discovery.connect(node);
+        // Anti-eclipse admission: refuse a peer whose subnet is already
+        // saturated, or the peer set is full. A refusal fails the handshake, so
+        // the caller drops the connection — the peer never becomes trusted.
+        let subnet = self.peer_subnet.get(&peer).copied();
+        match self.discovery.admit(node, subnet) {
+            Admit::Added | Admit::Known => {}
+            Admit::SubnetFull | Admit::Full => {
+                return Err(ArgusError::NotReady(format!(
+                    "peer {peer} refused by the diversity policy"
+                )));
+            }
+        }
         self.peer_to_node.insert(peer, node);
         if let Ok(mut map) = self.node_to_peer.lock() {
             map.insert(node, peer);
@@ -783,9 +820,20 @@ impl Driver {
                     }
                 }
             }
-            SwarmEvent::ConnectionEstablished { peer_id, .. } => self.begin_handshake(peer_id),
+            SwarmEvent::ConnectionEstablished {
+                peer_id, endpoint, ..
+            } => {
+                if let Some(subnet) = subnet_from_multiaddr(endpoint.get_remote_address()) {
+                    self.peer_subnet.insert(peer_id, subnet);
+                }
+                self.begin_handshake(peer_id);
+            }
             SwarmEvent::ConnectionClosed { peer_id, .. } => {
+                self.peer_subnet.remove(&peer_id);
                 if let Some(node) = self.peer_to_node.remove(&peer_id) {
+                    // Eviction frees the peer's slot and its subnet count, so a
+                    // more diverse peer can take its place.
+                    self.discovery.disconnect(node);
                     if let Ok(mut map) = self.node_to_peer.lock() {
                         map.remove(&node);
                     }
@@ -972,6 +1020,30 @@ fn peer_id_of(addr: &Multiaddr) -> Option<PeerId> {
     })
 }
 
+/// The anti-eclipse [`SubnetId`] a peer's address falls in: the IPv4 `/24` or
+/// IPv6 `/48` prefix of its IP component. Two peers in one prefix are treated as
+/// one operator. Returns `None` when the address carries no IP (an unresolved
+/// `/dnsaddr/…`), leaving the peer subject only to the global peer cap.
+fn subnet_from_multiaddr(addr: &Multiaddr) -> Option<SubnetId> {
+    addr.iter().find_map(|protocol| match protocol {
+        libp2p::multiaddr::Protocol::Ip4(ip) => {
+            let octets = ip.octets();
+            // Zero the host byte: group by the /24 prefix.
+            Some(SubnetId(u64::from(u32::from_be_bytes([
+                octets[0], octets[1], octets[2], 0,
+            ]))))
+        }
+        libp2p::multiaddr::Protocol::Ip6(ip) => {
+            let octets = ip.octets();
+            let mut prefix = [0u8; 8];
+            prefix[..6].copy_from_slice(&octets[..6]);
+            // Group by the /48 prefix (the leading six bytes).
+            Some(SubnetId(u64::from_be_bytes(prefix)))
+        }
+        _ => None,
+    })
+}
+
 /// The DHT key a shard's provider records live under: a domain-separated,
 /// big-endian encoding of the shard id, so `ShardId(7)` on every node maps to
 /// the same key (and never collides with another record class).
@@ -1006,6 +1078,7 @@ mod tests {
             network_id: GenesisSpec::local("devnet").network_id,
             identity_seed: [seed; 32],
             listen: vec!["/ip4/127.0.0.1/udp/0/quic-v1".to_owned()],
+            max_peers_per_subnet: 8,
         }
     }
 
@@ -1095,6 +1168,7 @@ mod tests {
             network_id: GenesisSpec::local("net-a").network_id,
             identity_seed: [3; 32],
             listen: vec!["/ip4/127.0.0.1/udp/0/quic-v1".to_owned()],
+            max_peers_per_subnet: 8,
         })
         .await
         .expect("alice");
@@ -1102,6 +1176,7 @@ mod tests {
             network_id: GenesisSpec::local("net-b").network_id,
             identity_seed: [4; 32],
             listen: vec!["/ip4/127.0.0.1/udp/0/quic-v1".to_owned()],
+            max_peers_per_subnet: 8,
         })
         .await
         .expect("bob");
@@ -1151,6 +1226,72 @@ mod tests {
         assert!(
             wait_for_providers(&bob, ShardId(7), alice_node).await,
             "bob never resolved shard 7 to alice"
+        );
+    }
+
+    #[test]
+    fn subnet_is_derived_from_the_address_prefix() {
+        let a: Multiaddr = "/ip4/127.0.0.1/udp/4001/quic-v1".parse().expect("addr a");
+        let b: Multiaddr = "/ip4/127.0.0.9/udp/4001/quic-v1".parse().expect("addr b");
+        let c: Multiaddr = "/ip4/127.0.1.1/udp/4001/quic-v1".parse().expect("addr c");
+
+        // Same /24 → same subnet; a different /24 → a different one.
+        assert_eq!(subnet_from_multiaddr(&a), subnet_from_multiaddr(&b));
+        assert_ne!(subnet_from_multiaddr(&a), subnet_from_multiaddr(&c));
+        assert_eq!(subnet_from_multiaddr(&a), Some(SubnetId(0x7f00_0000)));
+
+        // An address with no IP component is un-bucketed.
+        let dns: Multiaddr = "/dns4/seed.argus.network/udp/4001/quic-v1"
+            .parse()
+            .expect("dns addr");
+        assert_eq!(subnet_from_multiaddr(&dns), None);
+
+        let v6a: Multiaddr = "/ip6/2001:db8:1::1/udp/4001/quic-v1".parse().expect("v6 a");
+        let v6b: Multiaddr = "/ip6/2001:db8:1::ff/udp/4001/quic-v1"
+            .parse()
+            .expect("v6 b");
+        assert_eq!(subnet_from_multiaddr(&v6a), subnet_from_multiaddr(&v6b));
+    }
+
+    #[tokio::test]
+    async fn the_diversity_cap_refuses_an_eclipse_over_the_wire() {
+        // Every 127.0.0.1 test node shares the 127.0.0.0/24 subnet. The hub here
+        // admits only **one** peer per subnet, so the second dialer must be
+        // refused — the anti-eclipse rule, exercised over the real QUIC wire.
+        let hub = Libp2pNetwork::new(Libp2pConfig {
+            network_id: GenesisSpec::local("eclipse").network_id,
+            identity_seed: [0xa1; 32],
+            listen: vec!["/ip4/127.0.0.1/udp/0/quic-v1".to_owned()],
+            max_peers_per_subnet: 1,
+        })
+        .await
+        .expect("hub");
+        let hub_addr = wait_for_listen(&hub).await;
+        let dial_addr = format!("{hub_addr}/p2p/{}", hub.local_peer_id());
+
+        let first = Libp2pNetwork::new(config(0xb1)).await.expect("first");
+        let second = Libp2pNetwork::new(config(0xb2)).await.expect("second");
+
+        // The first peer in the subnet is admitted and held.
+        assert!(first.dial(&dial_addr).await.is_ok(), "first peer admitted");
+        assert!(
+            wait_for_peer(&hub, first.node_id()).await,
+            "hub never admitted the first peer"
+        );
+
+        // The second peer from the *same* subnet is refused. Its dial may fail
+        // outright or race the hub's teardown, so the durable assertion is that
+        // the hub never counts it as a peer.
+        let _ = second.dial(&dial_addr).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(
+            !hub.peers().contains(&second.node_id()),
+            "the hub admitted a second peer from a saturated subnet"
+        );
+        // Eviction must not have dropped the admitted peer.
+        assert!(
+            hub.peers().contains(&first.node_id()),
+            "the hub lost its first peer"
         );
     }
 }

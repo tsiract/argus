@@ -264,12 +264,14 @@ async fn check_network() -> Result<Check> {
         network_id,
         identity_seed: [0x11; 32],
         listen: listen.clone(),
+        max_peers_per_subnet: 8,
     })
     .await?;
     let b = Libp2pNetwork::new(Libp2pConfig {
         network_id,
         identity_seed: [0x22; 32],
         listen,
+        max_peers_per_subnet: 8,
     })
     .await?;
 

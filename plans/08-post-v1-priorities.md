@@ -4,7 +4,7 @@
 > join** are next.
 
 Phases 01–07 are complete (`72 / 72`) and every tracked task is checked
-([00-roadmap.md](00-roadmap.md)). **P1–P6 have since shipped.** What remains is mostly
+([00-roadmap.md](00-roadmap.md)). **P1–P7 have since shipped.** What remains is mostly
 **connecting real machines** and **making hosting worth someone's disk** — plus a smaller set
 of protocol gaps the network surface exposes (P8). This plan takes the honest priority order
 and the hoster-attraction picture and works them into ordered, shippable slices.
@@ -169,13 +169,31 @@ flowchart LR
 
 - **Why now:** a public network is an attacked network.
 - **Tasks:**
-  - [ ] `argus-net` — anti-eclipse: diverse bootstrapping, peer eviction, Kademlia hardening.
-  - [ ] `argus-reputation` — tune registration-PoW difficulty so constrained devices can still
+  - [x] `argus-net` — anti-eclipse: per-subnet admission cap, peer eviction, diverse bootstrapping
+    (Kademlia already runs as a `Server`, its address book fed only from `identify` of connected
+    peers, so no further button was needed).
+  - [x] `argus-reputation` — tune registration-PoW difficulty so constrained devices can still
     register while farms stay priced out.
-  - [ ] `argus-net` — connection/bandwidth limits at the transport (the API is already
+  - [x] `argus-net` — connection/bandwidth limits at the transport (the API is already
     rate-limited; the wire is not).
 - **Done when:** the adversarial suite (`argus-consensus/tests/adversarial.rs`) runs over the
   real wire and still fails closed.
+- **Shipped:**
+  - **Anti-eclipse** — [`DiscoveryService`](../crates/argus-net/src/discovery.rs) gained a
+    per-[`SubnetId`](../crates/argus-net/src/discovery.rs) admission cap (`admit` / `Admit`),
+    peer **eviction** (`disconnect` frees both the global and per-subnet slots), and diverse
+    bootstrap ordering ([seeds.rs](../crates/argus-net/src/seeds.rs) interleaves the direct and DNS
+    seed layers). The transport derives a peer's subnet from its address (IPv4 `/24`, IPv6 `/48`),
+    refuses one whose subnet is saturated, and drops the connection; proven over the **real QUIC
+    wire** by `libp2p_transport::tests::the_diversity_cap_refuses_an_eclipse_over_the_wire`.
+  - **PoW tuning** — [`ticket.rs`](../crates/argus-reputation/src/ticket.rs) pins a sustainable
+    difficulty **band** (`MIN_TICKET_DIFFICULTY_BITS` 12 … `MAX_TICKET_DIFFICULTY_BITS` 24) with
+    `clamp_difficulty` / `expected_work`: the floor keeps a constrained device's registration to
+    ≈4k hashes, the ceiling prices a mass-identity farm at ≈16.7M hashes per identity.
+  - **Transport limits** — the `libp2p` behaviour tree now carries a
+    `connection_limits::Behaviour` (caps on established, per-peer, and pending connections), the
+    wire's own DoS floor beneath the per-subnet rule. Per-request **bandwidth** metering remains
+    future work (libp2p ships no first-class bandwidth limiter).
 
 ### P8 — Node serving loop + open protocol gaps
 

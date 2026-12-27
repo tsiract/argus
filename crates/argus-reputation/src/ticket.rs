@@ -28,10 +28,46 @@ pub const MIN_ANSWER_STAKE_MICRO: i64 = 10 * 1_000_000;
 /// node, a real aggregate cost for a mass identity farm.
 pub const DEFAULT_TICKET_DIFFICULTY_BITS: u32 = 16;
 
+/// Lower bound on registration difficulty, in leading zero bits.
+///
+/// The **floor** that keeps registration feasible on a constrained device: at
+/// 12 bits an honest node expects `2^12` (≈4k) hashes — a fraction of a second
+/// even on a Raspberry Pi — so tuning difficulty upward never walls out a real
+/// newcomer.
+pub const MIN_TICKET_DIFFICULTY_BITS: u32 = 12;
+
+/// Upper bound on registration difficulty, in leading zero bits.
+///
+/// The **ceiling** that prices out a mass-identity farm: at 24 bits each
+/// identity costs `2^24` (≈16.7M) hashes, so minting ten thousand masks is
+/// billions of hashes — a linear, and increasingly painful, cost. It stops
+/// short of the point where a single honest registration becomes a wall.
+pub const MAX_TICKET_DIFFICULTY_BITS: u32 = 24;
+
 /// Whether `stake_micro` clears the minimum stake required to answer.
 #[must_use]
 pub fn may_answer(stake_micro: i64) -> bool {
     stake_micro >= MIN_ANSWER_STAKE_MICRO
+}
+
+/// Clamp a desired difficulty into the sustainable band
+/// [`MIN_TICKET_DIFFICULTY_BITS`]`..=`[`MAX_TICKET_DIFFICULTY_BITS`].
+///
+/// This is the tuning contract. The network may raise difficulty as identity
+/// creation accelerates, but never above the ceiling an honest node can still
+/// clear, and never below the floor that makes the work free. Both ends are
+/// load-bearing: the band is what lets "price out farms" and "let constrained
+/// devices in" hold at once instead of one defeating the other.
+#[must_use]
+pub fn clamp_difficulty(bits: u32) -> u32 {
+    bits.clamp(MIN_TICKET_DIFFICULTY_BITS, MAX_TICKET_DIFFICULTY_BITS)
+}
+
+/// The expected number of hashes to mint one ticket at `bits` difficulty —
+/// `2^bits`, saturating at `u64::MAX` past the shift width.
+#[must_use]
+pub fn expected_work(bits: u32) -> u64 {
+    1u64.checked_shl(bits).unwrap_or(u64::MAX)
 }
 
 /// A proof-of-work registration ticket binding an identity to expended work.
@@ -146,6 +182,42 @@ mod tests {
         assert!(!may_answer(0));
         assert!(!may_answer(MIN_ANSWER_STAKE_MICRO - 1));
         assert!(may_answer(MIN_ANSWER_STAKE_MICRO));
+    }
+
+    #[test]
+    fn the_default_difficulty_sits_inside_the_sustainable_band() {
+        const { assert!(MIN_TICKET_DIFFICULTY_BITS <= DEFAULT_TICKET_DIFFICULTY_BITS) };
+        const { assert!(DEFAULT_TICKET_DIFFICULTY_BITS <= MAX_TICKET_DIFFICULTY_BITS) };
+    }
+
+    #[test]
+    fn difficulty_is_clamped_to_the_band() {
+        assert_eq!(clamp_difficulty(0), MIN_TICKET_DIFFICULTY_BITS);
+        assert_eq!(clamp_difficulty(u32::MAX), MAX_TICKET_DIFFICULTY_BITS);
+        assert_eq!(
+            clamp_difficulty(DEFAULT_TICKET_DIFFICULTY_BITS),
+            DEFAULT_TICKET_DIFFICULTY_BITS
+        );
+    }
+
+    #[test]
+    fn the_band_keeps_registration_feasible_but_prices_a_farm() {
+        // The floor is clearable on a constrained device (thousands, not
+        // millions, of hashes).
+        assert!(expected_work(MIN_TICKET_DIFFICULTY_BITS) <= 1 << 12);
+        // The ceiling costs a farm 2^(MAX-MIN)× the floor per identity.
+        assert_eq!(
+            expected_work(MAX_TICKET_DIFFICULTY_BITS) / expected_work(MIN_TICKET_DIFFICULTY_BITS),
+            1u64 << (MAX_TICKET_DIFFICULTY_BITS - MIN_TICKET_DIFFICULTY_BITS),
+        );
+    }
+
+    #[test]
+    fn expected_work_saturates_past_the_shift_width() {
+        assert_eq!(expected_work(0), 1);
+        assert_eq!(expected_work(10), 1024);
+        assert_eq!(expected_work(64), u64::MAX);
+        assert_eq!(expected_work(u32::MAX), u64::MAX);
     }
 
     #[test]

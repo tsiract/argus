@@ -24,7 +24,9 @@ Ed25519 keypair  →  public_key (32 bytes)  →  NodeId = BLAKE3(public_key)
 
 Implemented in [signer.rs](../crates/argus-net/src/signer.rs) and
 [ids.rs](../crates/argus-core/src/ids.rs). The keypair is loaded/persisted at `key_path`
-([config.rs](../crates/argus-core/src/config.rs)); a node's ID is derived from it at boot.
+(`ARGUS_KEY_PATH`, default `./node.key`) by [keyfile.rs](../crates/argus-net/src/keyfile.rs):
+a 32-byte seed drawn from OS entropy on first boot and reloaded thereafter, so a node's ID
+(and the libp2p `PeerId` derived from the same seed) stay **stable across restarts**.
 
 This is structurally the same idea as a Bitcoin address being `hash(pubkey)` — just BLAKE3
 instead of hash160. Because the ID *is* the hash of the key that signs, **you cannot claim an

@@ -62,13 +62,25 @@ struct Cli {
     #[arg(long, env = "ARGUS_DIAL")]
     dial: Vec<String>,
 
+    /// Bootstrap/seed peers to dial at boot (overrides `seeds` in the config
+    /// file). Repeatable or comma-separated. Needs `--features libp2p`.
+    #[arg(long, env = "ARGUS_SEEDS", value_delimiter = ',')]
+    seeds: Vec<String>,
+
+    /// Path to this node's Ed25519 key file. Loaded if present, generated and
+    /// persisted if not, so the node keeps a stable identity across restarts.
+    /// Needs `--features libp2p`.
+    #[arg(long, env = "ARGUS_KEY_PATH")]
+    key_path: Option<PathBuf>,
+
     /// Network name. `argus-mainnet` selects mainnet; any other name selects a
     /// local network with that identity. Requires `--features libp2p`.
     #[arg(long, env = "ARGUS_NETWORK")]
     network: Option<String>,
 
-    /// Wire identity: a 32-byte Ed25519 seed as 64 hex chars. A random seed is
-    /// generated when omitted (fine for local runs; pass one for a stable key).
+    /// Wire identity: a 32-byte Ed25519 seed as 64 hex chars. When omitted the
+    /// key file at `--key-path` is used instead (created on first boot), so a
+    /// bare run still gets a stable identity.
     #[arg(long, env = "ARGUS_IDENTITY_SEED")]
     identity_seed: Option<String>,
 
@@ -329,11 +341,11 @@ async fn demo_query(committee_size: usize) -> Result<()> {
 ///
 /// With the `libp2p` feature this constructs a [`argus_net::Libp2pNetwork`] on
 /// the configured listens, subscribes to the snapshot topic, dials the `--dial`
-/// targets and the genesis seeds, optionally announces a snapshot commit, then
-/// keeps the process alive reporting inbound broadcasts. Without the feature the
-/// wire is compiled out and this says so.
+/// targets, the configured `--seeds`, and the genesis seeds, optionally
+/// announces a snapshot commit, then keeps the process alive reporting inbound
+/// broadcasts. Without the feature the wire is compiled out and this says so.
 #[cfg(feature = "libp2p")]
-async fn boot_network(cli: &Cli, _config: &NodeConfig) -> Result<()> {
+async fn boot_network(cli: &Cli, config: &NodeConfig) -> Result<()> {
     use std::time::Duration;
 
     use argus_net::{GenesisSpec, Libp2pConfig, Libp2pNetwork, PeerNetwork};
@@ -345,9 +357,9 @@ async fn boot_network(cli: &Cli, _config: &NodeConfig) -> Result<()> {
         None | Some("argus-mainnet") => GenesisSpec::mainnet(),
         Some(name) => GenesisSpec::local(name),
     };
-    let identity_seed = resolve_identity_seed(cli, &genesis.name)?;
+    let identity_seed = resolve_identity_seed(cli, &config.key_path)?;
     let listen = if cli.listen.is_empty() {
-        vec!["/ip4/0.0.0.0/udp/4001/quic-v1".to_owned()]
+        config.listen.clone()
     } else {
         cli.listen.clone()
     };
@@ -384,8 +396,9 @@ async fn boot_network(cli: &Cli, _config: &NodeConfig) -> Result<()> {
         tracing::info!(address = %dialable, "wire listening");
     }
 
-    // Dial explicit targets first, then whatever the genesis publishes as seeds.
+    // Dial explicit targets first, then configured seeds, then the genesis seeds.
     let mut targets = cli.dial.clone();
+    targets.extend(config.seeds.iter().cloned());
     targets.extend(genesis.all_seeds());
     for target in targets {
         match net.dial(&target).await {
@@ -440,23 +453,27 @@ async fn boot_network(cli: &Cli, _config: &NodeConfig) -> Result<()> {
     Ok(())
 }
 
-/// Resolve the transport identity seed: the `--identity-seed` value if given,
-/// otherwise a non-persistent seed derived from the network, pid, and clock.
+/// Resolve the transport identity seed.
 ///
-/// A stable identity is needed to be re-dialed, so production should pass
-/// `--identity-seed`; the derived default keeps a bare local run working.
+/// Precedence: an explicit `--identity-seed` (hex) wins; otherwise the node's
+/// key file at `key_path` is loaded — created and persisted on first boot — so
+/// the identity is **stable across restarts** and peers can re-dial the node.
+///
+/// # Errors
+/// [`anyhow::Error`] if `--identity-seed` is not 64 hex chars, or if the key
+/// file cannot be read, written, or parsed.
 #[cfg(feature = "libp2p")]
-fn resolve_identity_seed(cli: &Cli, network: &str) -> Result<[u8; 32]> {
+fn resolve_identity_seed(cli: &Cli, key_path: &Path) -> Result<[u8; 32]> {
     if let Some(encoded) = &cli.identity_seed {
         let bytes = hex::decode(encoded.trim()).context("identity seed must be hex")?;
         return bytes
             .try_into()
             .map_err(|_| anyhow::anyhow!("identity seed must be exactly 32 bytes"));
     }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    Ok(argus_core::Hash::of(format!("{network}:{}:{nanos}", std::process::id()).as_bytes()).0)
+    let signer = argus_net::load_or_create_signer(key_path)
+        .with_context(|| format!("loading the identity key at {}", key_path.display()))?;
+    tracing::info!(key_path = %key_path.display(), "loaded the node identity key");
+    Ok(signer.to_seed())
 }
 
 /// Resolve the effective configuration by layering, lowest precedence first:
@@ -486,6 +503,12 @@ fn build_config(cli: &Cli) -> Result<NodeConfig> {
     }
     if let Some(phase) = &cli.phase {
         config.phase = parse_phase(phase)?;
+    }
+    if !cli.seeds.is_empty() {
+        config.seeds.clone_from(&cli.seeds);
+    }
+    if let Some(key_path) = &cli.key_path {
+        config.key_path.clone_from(key_path);
     }
     Ok(config)
 }

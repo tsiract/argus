@@ -26,6 +26,10 @@ uuid = { version = "1", features = ["v7", "serde"] }
 hex = "0.4"
 # Concrete signature scheme behind the `argus_core::crypto::Signer` seam.
 ed25519-dalek = "2"
+# OS entropy for minting a fresh node identity when no key file exists yet.
+# Already in the tree transitively; declared here so the key file is generated
+# from a real CSPRNG rather than a clock/pid guess.
+getrandom = "0.2"
 
 # --- crawling / parsing (feeds are XML; pages are scanned for meta) ---
 quick-xml = "0.37"

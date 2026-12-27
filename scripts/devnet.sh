@@ -18,6 +18,11 @@ PORT_B="${ARGUS_DEVNET_PORT_B:-41002}"
 LOG_DIR="${TMPDIR:-/tmp}"
 LOG_A="$LOG_DIR/argus-devnet-a.log"
 LOG_B="$LOG_DIR/argus-devnet-b.log"
+# Distinct per-node identity key files: both nodes default to `./node.key`, so
+# without this they would share an identity (and thus a PeerId). Removed below
+# for a deterministic fresh keypair each run.
+KEY_A="$LOG_DIR/argus-devnet-a.key"
+KEY_B="$LOG_DIR/argus-devnet-b.key"
 
 # The commit the two nodes must exchange. Its bytes travel as the gossip payload.
 COMMIT="${ARGUS_DEVNET_COMMIT:-argus-devnet-commit}"
@@ -35,6 +40,7 @@ BIN="${ARGUS_DEVNET_BIN:-target/debug/argus-node}"
 
 : >"$LOG_A"
 : >"$LOG_B"
+rm -f "$KEY_A" "$KEY_B"
 
 pids=()
 cleanup() {
@@ -48,6 +54,7 @@ trap cleanup EXIT INT TERM
 # --- node A: the listener --------------------------------------------------
 
 "$BIN" --network "$NETWORK" --listen "/ip4/127.0.0.1/udp/$PORT_A/quic-v1" \
+  --key-path "$KEY_A" \
   >"$LOG_A" 2>&1 &
 pids+=("$!")
 
@@ -68,6 +75,7 @@ echo "node A listening at $A_ADDR (network $A_NET)"
 # --- node B: dials A and announces the commit ------------------------------
 
 "$BIN" --network "$NETWORK" --listen "/ip4/127.0.0.1/udp/$PORT_B/quic-v1" \
+  --key-path "$KEY_B" \
   --dial "$A_ADDR" --announce "$COMMIT_HEX" \
   >"$LOG_B" 2>&1 &
 pids+=("$!")

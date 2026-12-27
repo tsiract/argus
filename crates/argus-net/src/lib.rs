@@ -27,6 +27,7 @@ use argus_core::ids::NodeId;
 pub mod discovery;
 pub mod genesis;
 pub mod handshake;
+pub mod keyfile;
 pub mod signer;
 
 #[cfg(feature = "libp2p")]
@@ -35,6 +36,7 @@ pub mod libp2p_transport;
 pub use discovery::{DiscoveryConfig, DiscoveryService, PeerDirectory};
 pub use genesis::{GenesisSpec, NetworkId};
 pub use handshake::{HANDSHAKE_BYTES, HANDSHAKE_MAGIC, Handshake};
+pub use keyfile::load_or_create_signer;
 #[cfg(feature = "libp2p")]
 pub use libp2p_transport::{Libp2pConfig, Libp2pNetwork};
 pub use signer::{ED25519_KEY_BYTES, ED25519_SIGNATURE_BYTES, Ed25519Signer, Ed25519Verifier};

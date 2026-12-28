@@ -17,19 +17,18 @@ default = []
 # dependency-light; enable to run a node that actually speaks the wire.
 libp2p = ["argus-net/libp2p"]
 # Test-only helpers (the `MockNetwork` demo). Not production.
-testing = ["argus-net/testing", "dep:argus-query"]
-
-# The pinning test asserts the frozen `argus-query` constants, so the crate is a
-# dev-dependency as well as the (feature-gated) production dependency above.
-[dev-dependencies]
-argus-query.workspace = true
+testing = ["argus-net/testing"]
 
 [dependencies]
 argus-core.workspace = true
 argus-net.workspace = true
 argus-storage.workspace = true
 argus-index.workspace = true
-argus-query = { workspace = true, optional = true }
+# The serving handlers (`serving.rs`) build proof-carrying `QueryResponse`s
+# (`posting_leaf`) and admit peer-signed `CrawledDoc`s (`Indexer`), so both are
+# plain dependencies — the handlers compile with the wire and with the tests.
+argus-query.workspace = true
+argus-crawler.workspace = true
 argus-consensus.workspace = true
 argus-econ.workspace = true
 argus-reputation.workspace = true

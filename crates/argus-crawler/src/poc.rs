@@ -17,7 +17,7 @@
 use std::collections::HashSet;
 
 use argus_core::PROTOCOL_VERSION;
-use argus_core::crypto::{Hash, Signer};
+use argus_core::crypto::{Hash, Signer, Verifier};
 use argus_core::ids::{DocId, TermHash};
 use argus_core::wire::CrawledDoc;
 use argus_index::{DocRecord, ForwardIndex, InvertedIndex, Posting};
@@ -167,7 +167,13 @@ impl Indexer {
     }
 
     /// Verify and admit a signed document.
-    pub fn admit(&mut self, doc: &CrawledDoc, crawler: &impl Signer) -> Admission {
+    ///
+    /// `crawler` is only *verified* against, never signed with, so it needs just
+    /// the [`Verifier`] seam ([`Signer`] is a superset — a local crawler admits
+    /// its own docs the same way). This is what lets a **hosting** node admit a
+    /// document that another node crawled and signed: it holds the peer's public
+    /// key, not its secret.
+    pub fn admit(&mut self, doc: &CrawledDoc, crawler: &impl Verifier) -> Admission {
         if crawler.node_id() != doc.crawler
             || !crawler.verify(&signing_payload(doc), &doc.signature)
         {
@@ -260,6 +266,18 @@ mod tests {
 
         fn node_id(&self) -> NodeId {
             NodeId(Hash::of(&[self.0]))
+        }
+    }
+
+    // A node admitting a *peer's* doc only ever verifies, so the same
+    // deterministic scheme serves as the verify-only side too.
+    impl Verifier for TestSigner {
+        fn verify(&self, message: &[u8], signature: &[u8]) -> bool {
+            Signer::verify(self, message, signature)
+        }
+
+        fn node_id(&self) -> NodeId {
+            Signer::node_id(self)
         }
     }
 

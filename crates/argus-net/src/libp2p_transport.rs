@@ -56,10 +56,11 @@ use argus_core::ids::{NodeId, ShardId};
 use argus_core::{ArgusError, Result};
 
 use crate::PeerNetwork;
+use crate::WireRequest;
 use crate::discovery::{Admit, DiscoveryConfig, DiscoveryService, SubnetId};
 use crate::genesis::NetworkId;
 use crate::handshake::Handshake;
-use crate::signer::Ed25519Signer;
+use crate::signer::{Ed25519Signer, Ed25519Verifier};
 
 /// `request-response` protocol for the signed [`Handshake`] preamble.
 const HANDSHAKE_PROTOCOL: StreamProtocol = StreamProtocol::new("/argus/handshake/1");
@@ -329,6 +330,8 @@ impl Libp2pNetwork {
             signer,
             node_to_peer: Arc::clone(&node_to_peer),
             peer_to_node: HashMap::new(),
+            peer_verifiers: HashMap::new(),
+            responder: None,
             peer_subnet: HashMap::new(),
             pending_dials: HashMap::new(),
             pending_handshakes: HashMap::new(),
@@ -462,6 +465,25 @@ impl Libp2pNetwork {
             .await
             .map_err(|_| ArgusError::NotReady("libp2p driver dropped the bootstrap".to_owned()))?
     }
+
+    /// Install the node's [`crate::WireResponder`]: the application half that
+    /// answers inbound requests (a `Query`, a `Challenge`, a `CrawledDoc`).
+    ///
+    /// Until one is set the transport acknowledges inbound requests with an empty
+    /// frame. Install it once at boot, before dialing, so no peer's first request
+    /// is answered with the empty default.
+    ///
+    /// # Errors
+    /// [`ArgusError::NotReady`] if the driver task has stopped.
+    pub async fn set_responder(&self, responder: Arc<dyn crate::WireResponder>) -> Result<()> {
+        let (reply, response) = oneshot::channel();
+        self.commands
+            .send(Command::SetResponder { responder, reply })
+            .map_err(|_| ArgusError::NotReady("libp2p driver task has stopped".to_owned()))?;
+        response.await.map_err(|_| {
+            ArgusError::NotReady("libp2p driver dropped the set_responder".to_owned())
+        })?
+    }
 }
 
 impl PeerNetwork for Libp2pNetwork {
@@ -553,6 +575,11 @@ enum Command {
         addr: String,
         reply: oneshot::Sender<Result<()>>,
     },
+    /// Install the application responder for inbound wire requests.
+    SetResponder {
+        responder: Arc<dyn crate::WireResponder>,
+        reply: oneshot::Sender<Result<()>>,
+    },
 }
 
 /// In-flight DHT provider lookup: the shard asked about and the holders found
@@ -571,6 +598,12 @@ struct Driver {
     signer: Ed25519Signer,
     node_to_peer: Arc<Mutex<HashMap<NodeId, PeerId>>>,
     peer_to_node: HashMap<PeerId, NodeId>,
+    /// Each authenticated peer's public key, recovered from its verified
+    /// handshake, so inbound requests carrying a peer's own signature can be
+    /// checked (see [`crate::WireRequest`]).
+    peer_verifiers: HashMap<PeerId, Ed25519Verifier>,
+    /// The application responder for inbound requests; empty until installed.
+    responder: Option<Arc<dyn crate::WireResponder>>,
     /// The subnet each connection's remote end sits in, captured when the
     /// connection forms, so the handshake can apply the anti-eclipse cap.
     peer_subnet: HashMap<PeerId, SubnetId>,
@@ -639,6 +672,10 @@ impl Driver {
                             .map_err(|e| ArgusError::NotReady(format!("dial {addr}: {e}")))
                     });
                 let _ = reply.send(outcome);
+            }
+            Command::SetResponder { responder, reply } => {
+                self.responder = Some(responder);
+                let _ = reply.send(Ok(()));
             }
         }
     }
@@ -791,6 +828,9 @@ impl Driver {
             }
         }
         self.peer_to_node.insert(peer, node);
+        if let Some(verifier) = Ed25519Verifier::from_bytes(&handshake.public_key) {
+            self.peer_verifiers.insert(peer, verifier);
+        }
         if let Ok(mut map) = self.node_to_peer.lock() {
             map.insert(node, peer);
         }
@@ -830,6 +870,7 @@ impl Driver {
             }
             SwarmEvent::ConnectionClosed { peer_id, .. } => {
                 self.peer_subnet.remove(&peer_id);
+                self.peer_verifiers.remove(&peer_id);
                 if let Some(node) = self.peer_to_node.remove(&peer_id) {
                     // Eviction frees the peer's slot and its subnet count, so a
                     // more diverse peer can take its place.
@@ -987,18 +1028,24 @@ impl Driver {
 
     fn on_wire_message(
         &mut self,
-        _peer: PeerId,
+        peer: PeerId,
         message: request_response::Message<Vec<u8>, Vec<u8>>,
     ) {
         match message {
-            // No application responder is wired yet; acknowledge with an empty
-            // frame so the requester's `request` future resolves.
-            request_response::Message::Request { channel, .. } => {
+            // Route an inbound payload to the node's responder. The responder
+            // runs inline on the driver (the handlers are pure CPU work over the
+            // local index), so the swarm briefly blocks on it — acceptable while
+            // a response is a local lookup, and the exact seam a future revision
+            // would move onto a worker pool.
+            request_response::Message::Request {
+                channel, request, ..
+            } => {
+                let response = self.answer_wire(peer, &request);
                 let _ = self
                     .swarm
                     .behaviour_mut()
                     .wire
-                    .send_response(channel, Vec::new());
+                    .send_response(channel, response);
             }
             request_response::Message::Response {
                 request_id,
@@ -1009,6 +1056,23 @@ impl Driver {
                 }
             }
         }
+    }
+
+    /// Produce the reply for an inbound wire request: the installed responder's
+    /// answer, or an empty frame when no responder is installed or the peer is
+    /// not yet authenticated (so the requester's `request` future still resolves).
+    fn answer_wire(&self, peer: PeerId, request: &[u8]) -> Vec<u8> {
+        let (Some(responder), Some(node)) = (
+            self.responder.as_ref(),
+            self.peer_to_node.get(&peer).copied(),
+        ) else {
+            return Vec::new();
+        };
+        responder.respond(&WireRequest {
+            peer: node,
+            peer_key: self.peer_verifiers.get(&peer).copied(),
+            payload: request,
+        })
     }
 }
 

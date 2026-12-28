@@ -76,6 +76,18 @@ impl SignerTrait for Ed25519Signer {
     }
 }
 
+// A signer is also a verifier of its own signatures: admitting a document it
+// crawled itself goes through the same verify path as admitting a peer's.
+impl VerifierTrait for Ed25519Signer {
+    fn node_id(&self) -> NodeId {
+        SignerTrait::node_id(self)
+    }
+
+    fn verify(&self, message: &[u8], signature: &[u8]) -> bool {
+        SignerTrait::verify(self, message, signature)
+    }
+}
+
 /// A verify-only Ed25519 identity — a peer's public key.
 #[derive(Clone, Copy)]
 pub struct Ed25519Verifier {

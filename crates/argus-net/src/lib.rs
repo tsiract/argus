@@ -62,6 +62,36 @@ pub trait PeerNetwork: Send + Sync {
     fn peers(&self) -> Vec<NodeId>;
 }
 
+/// The authenticated context of one inbound wire request.
+///
+/// A responder receives this per request: the opaque payload to interpret, and
+/// who sent it. The sender's public key travels too, so a responder can verify a
+/// signature the peer made over *its own* payload — e.g. a signed
+/// [`argus_core::wire::CrawledDoc`] — without ever holding a secret.
+#[derive(Clone, Copy)]
+pub struct WireRequest<'a> {
+    /// The authenticated peer that sent the request.
+    pub peer: NodeId,
+    /// The peer's public key, recovered from its verified handshake. `None` only
+    /// when a request races ahead of the handshake completing, in which case a
+    /// responder should refuse to act on the payload.
+    pub peer_key: Option<Ed25519Verifier>,
+    /// The opaque request payload (an [`argus_core::wire`] encoding).
+    pub payload: &'a [u8],
+}
+
+/// Answers inbound application requests arriving on the wire protocol.
+///
+/// The transport keeps no opinion about a payload's meaning: it hands each
+/// inbound request to the node's installed responder and returns whatever bytes
+/// come back as the response frame. A node installs one via
+/// [`libp2p_transport::Libp2pNetwork::set_responder`]; until it does, inbound
+/// requests are acknowledged with an empty frame.
+pub trait WireResponder: Send + Sync + 'static {
+    /// Produce the reply bytes for `request` (empty when it cannot be answered).
+    fn respond(&self, request: &WireRequest<'_>) -> Vec<u8>;
+}
+
 /// An in-memory network used for tests and local simulation.
 ///
 /// It records every broadcast per topic and lets tests install canned request

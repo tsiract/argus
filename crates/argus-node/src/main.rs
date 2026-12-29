@@ -23,6 +23,13 @@ use std::time::Duration;
 #[cfg(any(feature = "libp2p", test))]
 mod validator;
 
+// The daemon's per-request wire handlers (`serving.rs`). This slice
+// handles `CrawledDoc` requests (verify the peer's signature with its
+// recovered public key, then admit into the index); the `Query` and
+// `Challenge` handlers land in later slices.
+#[cfg(any(feature = "libp2p", test))]
+mod serving;
+
 /// Command-line surface for the node daemon.
 ///
 /// Every option is `Option`-al (and env-backed) so the resolver can tell an
@@ -214,7 +221,9 @@ async fn run_node(cli: Cli, config: NodeConfig) -> Result<()> {
 
     // The validator loop (PoSt sweep → settle) starts with the wire below, in
     // `boot_network`, where it has a network to sweep over.
-    // TODO(host): spawn the request handlers for Query/Challenge/CrawledDoc.
+    // The per-request handlers (`serving.rs`) are installed on the wire in
+    // `boot_network`: the `CrawledDoc` handler is wired; the `Query` and
+    // `Challenge` handlers land in later slices.
     // TODO(api): if the query role is set, serve the API (see `argus-api`).
     Ok(())
 }
@@ -488,6 +497,15 @@ async fn boot_network(cli: &Cli, config: &NodeConfig) -> Result<()> {
         node_id = %net.node_id(),
         "wire up"
     );
+
+    // Install the daemon's per-request handlers: inbound `CrawledDoc`
+    // requests are verified with the peer's recovered public key and
+    // admitted into the daemon's index. The `Query` and `Challenge`
+    // handlers land in later slices.
+    let responder: Arc<dyn argus_net::WireResponder> = Arc::new(serving::DaemonResponder::new());
+    net.set_responder(responder)
+        .await
+        .context("installing the wire request responder")?;
 
     net.subscribe(SNAPSHOT_TOPIC)
         .await

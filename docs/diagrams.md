@@ -372,7 +372,7 @@ flowchart LR
         s7["validator loop in argus-node<br/>validate · settle"]
     end
     subgraph designed["DESIGNED — not wired yet"]
-        d1["node request handlers<br/>Query · Challenge · CrawledDoc"]
+        d1["node request handlers<br/>Query · Challenge (CrawledDoc wired)"]
     end
 ```
 

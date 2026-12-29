@@ -198,7 +198,10 @@ Ordered roughly by security impact:
    ([lib.rs](../crates/argus-consensus/src/lib.rs)).
 5. **libp2p transport's serving half** — the QUIC wire ships (`Libp2pNetwork`), and live
    discovery now does too (seeds → DNS → Kademlia DHT provider records, keyed by `ShardId`);
-   the daemon's per-request Query/Challenge/`CrawledDoc` handlers are not wired.
+   the daemon's `CrawledDoc` request handler is wired
+   ([`serving.rs`](../crates/argus-node/src/serving.rs) — a signed doc is verified with the
+   peer's recovered public key and admitted into the index), but the `Query` and
+   `Challenge` handlers are not.
 6. **Cross-crawler PoC resolver** — PoC *signature* admission is shipped
    ([poc.rs](../crates/argus-crawler/src/poc.rs)); the two-crawler disagreement / challenge
    window is spec only.

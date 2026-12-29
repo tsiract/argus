@@ -195,6 +195,7 @@ dependencies = [
  "anyhow",
  "argus-consensus",
  "argus-core",
+ "argus-crawler",
  "argus-econ",
  "argus-index",
  "argus-net",

@@ -82,19 +82,25 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
 - Module: **post-v1 P8 — node serving loop + open protocol gaps — in progress.** The in-repo v1
   arc (phases 01–07) is unchanged at `72 / 72`; post-v1 work is tracked separately and does not
   move that tally.
-- Task: none in flight — last finished was **P8 slice 2** (the live validator loop):
-  `argus-node` gained [`validator.rs`](../crates/argus-node/src/validator.rs) — a
-  [`ValidatorLoop`](../crates/argus-node/src/validator.rs) that, on an epoch ticker, sweeps every
-  hoster it knows with a PoSt challenge ([`PostLoop`](../crates/argus-storage/src/post.rs)),
-  credits the proven meters, turns each failed sweep into a
-  [`Fault`](../crates/argus-consensus/src/epoch.rs), and calls `EpochLoop::settle`. The daemon's
-  `validator` role arms it in `boot_network`; `PostOutcome::proven` now carries the hoster id so a
-  meter is attributed to its earner. Proven by
-  `validator::tests::a_failed_post_sweep_is_detected_and_slashed`. (Slice 1, before it, was
-  commit-signature verification — see [08-post-v1-priorities.md](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps).)
+- Task: last finished was **P8 slice 3** (the daemon's `CrawledDoc` request handler):
+  `argus-node` gained
+  [`serving.rs`](../crates/argus-node/src/serving.rs) —
+  a [`DaemonResponder`](serving.rs) implementing the wire's
+  [`WireResponder`] (`argus-net`), installed on the
+  [`Libp2pNetwork`] in `boot_network`. It decodes an inbound
+  `CrawledDoc` payload and, when the request carries the peer's
+  verified public key, verifies the doc's signature against it (identity
+  + bytes) and admits it into the daemon's
+  [`Indexer`](../crates/argus-crawler/src/poc.rs) (`Admission`:
+  `Indexed` / `Duplicate` echo the doc back; `BadSignature`, an
+  undecodable payload, or a request without a peer key gets an empty
+  frame). Proven by the `serving::tests` cases (admit, dedup,
+  tampered signature, wrong identity, missing peer key, non-doc
+  payload). The `Query` and `Challenge` handlers are the next slice.
 - State: idle
-- Next action: **post-v1 P8** — the remaining tasks: the daemon's per-request
-  Query/Challenge/`CrawledDoc` handlers, the daemon's own query-role API at `api_bind`, epoch seed
+- Next action: **post-v1 P8** — the remaining tasks: the daemon's `Query`
+  handler (proof-carrying hits), the daemon's `Challenge` handler (PoSt
+  leaf openings), the daemon's own query-role API at `api_bind`, epoch seed
   generation, the BFT round protocol, and the cross-crawler PoC resolver — per
   [08-post-v1-priorities.md](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps).
   The in-repo v1 arc is done (`72 / 72`); the auditor's sign-off remains out-of-band.
@@ -111,8 +117,10 @@ The post-audit review surfaced four gaps; none is a missing module task:
   fetched bytes), not HTTP/TLS fingerprint impersonation.
 - **(iii) The network transport's serving half is still in-process — in progress (P8).** The QUIC
   wire (`Libp2pNetwork`) and live discovery (seeds → DNS → Kademlia DHT) now ship behind the
-  `libp2p` feature; the daemon's per-request Query/Challenge/`CrawledDoc` handlers are the
-  remaining piece — [08 · P8](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps)
+  `libp2p` feature; the daemon's per-request Query/Challenge handlers are the
+  remaining piece (the `CrawledDoc` admission handler is wired —
+  [serving.rs](../crates/argus-node/src/serving.rs)) —
+  [08 · P8](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps)
   ([plans/08-post-v1-priorities.md](08-post-v1-priorities.md), P1–P7 shipped).
 - **(iv) `argus-node --api-bind` is a forward-looking field.** Today the HTTP API/UI is served
   by the `argus-api` binary ([docs/requirements.md §Networking](../docs/requirements.md));

@@ -9,8 +9,8 @@ process runs, and the *recommended* column as where it is comfortable.
 > Argus is early: the storage/proof core, the crypto (Ed25519 + signed handshake),
 > the economy (staking/slashing), and the **P2P transport** are real and tested — a
 > real QUIC wire (`Libp2pNetwork`, behind the `libp2p` feature; see
-> [security.md](security.md)). What is not yet wired is the daemon's *per-request*
-> serving half (Query/Challenge/CrawledDoc) — tracked as
+> [security.md](security.md)). The daemon answers per-request `CrawledDoc` / `Query` / `Challenge`
+> over the wire; the remaining P8 gaps are tracked as
 > [08 · P8](../plans/08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps).
 > The headroom below is for the intended workload, not just today's skeleton.
 

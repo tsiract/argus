@@ -162,8 +162,8 @@ flowchart TD
 
 > The three layers now ship behind the `libp2p` feature: hardcoded and DNS seeds are dialed at
 > boot ([`seeds::dial_targets`](../crates/argus-net/src/seeds.rs)), and the Kademlia DHT publishes
-> and resolves `ShardId → peers` provider records. The daemon's per-request serving handlers are
-> the remaining libp2p work (§10, item iii).
+> and resolves `ShardId → peers` provider records. The daemon answers `CrawledDoc` / `Query` /
+> `Challenge` requests over the wire (§10, item iii).
 
 ---
 
@@ -372,15 +372,15 @@ flowchart LR
         s7["validator loop in argus-node<br/>validate · settle"]
     end
     subgraph designed["DESIGNED — not wired yet"]
-        d1["node request handlers<br/>Challenge (Query wired)"]
+        s8["node request handlers<br/>CrawledDoc · Query · Challenge"]
     end
 ```
 
 The honest one-liner: **the network protocol is done, and the wire now ships** — `Libp2pNetwork`
 is real (QUIC) and the daemon constructs it at boot, with live discovery (DNS seeds + Kademlia
 DHT) alongside it, and the daemon's `validator` role runs the live epoch loop (PoSt sweep →
-settle). What remains is the *serving* half: per-request `Query` / `Challenge` / `CrawledDoc`
-handlers, which also feed the loop the placement it polices — see the status notes in
+settle), and the daemon answers per-request `CrawledDoc` / `Query` / `Challenge` requests over
+the wire. The placement the loop polices is not yet fed from those handlers — see the status notes in
 [plans/00-roadmap.md](../plans/00-roadmap.md) and the transport seam in
 [architecture.md §2](architecture.md).
 

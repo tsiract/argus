@@ -68,11 +68,11 @@ Detection is **shipped and tested**, and settlement *execution* now ships too:
   `faults_slash_the_full_stake_and_show_in_the_root`).
 - The **live node loop** now drives it from a running node: the daemon's `validator` role arms a
   [`ValidatorLoop`](../crates/argus-node/src/validator.rs) that sweeps every hoster it knows with a
-  PoSt challenge each epoch, turns each failed sweep into a fault, and calls `settle`. What is
-  *not* wired is the hoster's **serving half** — a peer cannot yet be *asked* over the wire for a
-  `Query`/`Challenge` — so the *logic* is proven and the loop runs, but the *adversarial network
-  timing* (unpredictable challenges, deadlines, silence) is still exercised in-process, not yet on
-  a real wire.
+  PoSt challenge each epoch, turns each failed sweep into a fault, and calls `settle`. The
+  hoster's **serving half** now ships too — the daemon answers `Query` and `Challenge` over the
+  wire (a held shard's challenged leaves are opened; a missing shard is silent, which the verifier
+  records as a fault). Adversarial *network timing* (unpredictable challenges, deadlines,
+  silence) is still exercised in-process.
 
 The full shipped-vs-designed scorecard lives in [security.md §3](security.md) and
 [§5](security.md); the per-protocol specs are under [protocols/](protocols/README.md).

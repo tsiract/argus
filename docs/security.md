@@ -79,9 +79,9 @@ Each row is an attacker goal and the mechanism that answers it, with how far it 
 > The daemon's `validator` role arms the live loop that produces those faults: each epoch a
 > [`ValidatorLoop`](../crates/argus-node/src/validator.rs) sweeps every hoster it knows with a
 > PoSt challenge ([post.rs](../crates/argus-storage/src/post.rs)), credits the proofs, and calls
-> `settle` — so slashing is exercised from a running node, not only a library call. What is *not*
-> yet wired is the hoster's **serving half**: a peer cannot be *asked* over the wire for a
-> `Query`/`Challenge` yet, so adversarial *network timing* is still exercised in-process (§8).
+> `settle` — so slashing is exercised from a running node, not only a library call. The hoster's
+> **serving half** is now wired: a peer can ask over the wire for a `Query` and a `Challenge`
+> (answered with PoSt leaf openings), so this path is reachable over QUIC (§8).
 
 ---
 
@@ -158,7 +158,7 @@ adjudication is needed.
 | Byzantine consensus safety | **Prototype** — quorum math **and** commit-signature-byte verification exist; no BFT round protocol, no seed generation |
 | Identity authentication | **Present** — Ed25519 identities; handshake, PoC admission, and commit co-signatures all verify the bytes; only `Receipt.signature` is not yet checked |
 | Fault enforcement (slashing) | **Present** — `EpochLoop::settle` seizes the whole stake of provably faulty nodes (tested), and the daemon's `validator` role now runs the live fault-detection loop that calls it each epoch |
-| Transport security | **Partial** — the QUIC wire ships (`Libp2pNetwork`) with live discovery; the daemon's per-request serving half is not wired |
+| Transport security | **Present** — the QUIC wire ships (`Libp2pNetwork`) with live discovery, and the daemon answers `CrawledDoc` / `Query` / `Challenge` requests over it |
 | DoS / abuse resistance | **Partial** — per-client fixed-window rate limiting on `argus-api` (`429` + `Retry-After`); the p2p transport now caps connections per peer and per subnet (anti-eclipse) |
 | Operational visibility | **Present** — `GET /metrics` runtime counters (requests, rate-limited, searches, faults) + `argus doctor` wiring self-check ([metrics.rs](../crates/argus-api/src/metrics.rs)); `argus doctor` exits non-zero on a broken layer |
 
@@ -167,9 +167,9 @@ storage proofs are real, tested, and reduce cheating to a falsifiable statement 
 *identity*, *consensus*, and *enforcement* layers are now substantially real too: Ed25519
 identities, the signed handshake, the registration PoW ticket, cryptographic commit-signature
 verification, stake slashing, and a running validator loop that detects faults and settles
-slashes all ship and are tested. The frontier has moved to the **network**: wiring the daemon's
-per-request serving half, epoch seed generation, and the BFT round protocol are the outstanding
-pieces (the QUIC transport itself now ships).
+slashes all ship and are tested. The frontier has moved to the **network**: epoch seed generation
+and the BFT round protocol are the outstanding consensus pieces (the QUIC transport and the
+daemon's per-request `CrawledDoc` / `Query` / `Challenge` handlers now ship).
 Treat Argus today as a **verifiable-storage research prototype with a real crypto core**, not
 yet a hardened network.
 
@@ -198,10 +198,11 @@ Ordered roughly by security impact:
    ([lib.rs](../crates/argus-consensus/src/lib.rs)).
 5. **libp2p transport's serving half** — the QUIC wire ships (`Libp2pNetwork`), and live
    discovery now does too (seeds → DNS → Kademlia DHT provider records, keyed by `ShardId`);
-   the daemon's `CrawledDoc` and `Query` request handlers are wired
+   the daemon's `CrawledDoc`, `Query`, and `Challenge` request handlers are wired
    ([`serving.rs`](../crates/argus-node/src/serving.rs) — a signed doc is verified with the
-   peer's recovered public key and admitted into the index, and a `Query` is
-   answered from the index with proof-carrying hits), but the `Challenge` handler is not.
+   peer's recovered public key and admitted into the index, a `Query` is answered from the
+   index with proof-carrying hits, and a `Challenge` for a held shard is answered with PoSt
+   leaf openings).
 6. **Cross-crawler PoC resolver** — PoC *signature* admission is shipped
    ([poc.rs](../crates/argus-crawler/src/poc.rs)); the two-crawler disagreement / challenge
    window is spec only.
@@ -266,8 +267,8 @@ frozen constant is a hard fork by definition.
 | Snapshot commit co-signatures | a commit that names enough signer IDs but carries forged signature bytes is rejected | `argus-consensus/src/lib.rs` |
 
 **Explicitly out of scope** (specified, not built — see §4 and §8): epoch-seed generation, a real
-BFT round protocol, the libp2p transport's per-request serving half (the `Query`/`Challenge`/
-`CrawledDoc` handlers), and the cross-crawler PoC resolver. `Receipt.signature` byte verification
+BFT round protocol, the daemon's query-role API at `api_bind`, and the cross-crawler PoC
+resolver. `Receipt.signature` byte verification
 is the one remaining unchecked signature. Findings that reduce to these known gaps are expected;
 the audit's value is in the *shipped* verification core above — now including the signed handshake,
 the registration PoW ticket, cryptographic commit-signature verification, and stake slashing driven

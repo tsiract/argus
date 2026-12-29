@@ -8,7 +8,7 @@
 //! (the request carries the peer's verified public key, the
 //! [`WireRequest::peer_key`]).
 //!
-//! This slice implements two handlers:
+//! This slice implements three handlers:
 //!
 //! - The `CrawledDoc` handler: a peer's signed document is verified with the
 //!   peer's recovered public key and, if it checks out, admitted into the
@@ -21,22 +21,28 @@
 //!   `postings_root`. The hit score is the posting's term frequency for
 //!   now (the client re-ranks); the receipt is a stand-in (unsigned, zero
 //!   units) until the metering work lands.
+//! - The `Challenge` handler: an inbound `Challenge` for a shard the daemon
+//!   holds is answered with the challenged leaf values and their Merkle
+//!   proofs (PoSt). A challenge for a shard the daemon does not hold gets an
+//!   empty frame — silence the verifier records as a fault.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Mutex;
 
 use argus_core::crypto::Hash;
-use argus_core::ids::{DocId, NodeId, TermHash};
+use argus_core::ids::{DocId, NodeId, ShardId, TermHash};
 use argus_core::merkle::MerkleTree;
 use argus_core::time::Epoch;
-use argus_core::wire::{CrawledDoc, Hit, Query, QueryResponse, Receipt};
+use argus_core::wire::{Challenge, CrawledDoc, Hit, Query, QueryResponse, Receipt};
 use argus_crawler::{Admission, Indexer};
 use argus_net::{WireRequest, WireResponder};
 use argus_query::posting_leaf;
+use argus_storage::proofs::answer_storage_challenge;
 
 /// The daemon's request responder: decodes inbound payloads and answers them.
 pub struct DaemonResponder {
     index: Mutex<Indexer>,
+    shards: Mutex<BTreeMap<ShardId, MerkleTree>>,
     responder: NodeId,
 }
 
@@ -46,7 +52,20 @@ impl DaemonResponder {
     pub fn new(responder: NodeId) -> Self {
         Self {
             index: Mutex::new(Indexer::new()),
+            shards: Mutex::new(BTreeMap::new()),
             responder,
+        }
+    }
+
+    /// Hold `shard` with the given Merkle `leaves`, so the daemon can prove
+    /// storage for it when challenged.
+    ///
+    /// The boot path has no shard placement to load yet, so today only the
+    /// tests call this; `TODO(host)` fills it when the hoster learns its shards.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn hold_shard(&self, shard: ShardId, leaves: Vec<Hash>) {
+        if let Ok(mut shards) = self.shards.lock() {
+            shards.insert(shard, MerkleTree::new(leaves));
         }
     }
 
@@ -129,6 +148,22 @@ impl DaemonResponder {
         serde_json::to_vec(&response).unwrap_or_default()
     }
 
+    /// Answer a decoded `Challenge` for a shard this daemon holds.
+    ///
+    /// The challenged leaf values and their proofs come from the shard's
+    /// tree. A shard the daemon does not hold gets an empty frame — the
+    /// verifier records that as a fault.
+    fn answer_challenge(&self, challenge: &Challenge) -> Vec<u8> {
+        let Ok(shards) = self.shards.lock() else {
+            return Vec::new();
+        };
+        let Some(tree) = shards.get(&challenge.shard) else {
+            return Vec::new();
+        };
+        let response = answer_storage_challenge(tree, challenge);
+        serde_json::to_vec(&response).unwrap_or_default()
+    }
+
     /// Admit a signed [`CrawledDoc`] offered by the requester.
     fn answer_crawled_doc(&self, request: &WireRequest<'_>, doc: &CrawledDoc) -> Vec<u8> {
         // A document is only admitted if the request carries the peer's
@@ -162,6 +197,10 @@ impl WireResponder for DaemonResponder {
         // The `Query` handler.
         if let Ok(query) = serde_json::from_slice::<Query>(request.payload) {
             return self.answer_query(request, &query);
+        }
+        // The `Challenge` handler.
+        if let Ok(challenge) = serde_json::from_slice::<Challenge>(request.payload) {
+            return self.answer_challenge(&challenge);
         }
         Vec::new()
     }
@@ -330,5 +369,53 @@ mod tests {
         assert!(response.hits.is_empty());
         assert!(response.proofs.is_empty());
         assert_eq!(response.snapshot, responder.index_root());
+    }
+
+    #[test]
+    fn a_challenge_for_a_held_shard_is_answered_with_verifiable_openings() {
+        use argus_core::ids::ShardId;
+        use argus_core::wire::ChallengeResponse;
+        use argus_storage::proofs::verify_storage_challenge;
+
+        let (doc, crawler) = make_doc();
+        let shard = ShardId(3);
+        let leaves: Vec<Hash> = (0u32..64).map(|i| Hash::of(&i.to_le_bytes())).collect();
+        let tree = MerkleTree::new(leaves.clone());
+        let responder = DaemonResponder::new(daemon_node());
+        responder.hold_shard(shard, leaves);
+
+        let challenge = Challenge {
+            shard,
+            leaves: vec![0, 5, 63],
+            epoch: Epoch(4),
+            nonce: 42,
+        };
+        let payload = serde_json::to_vec(&challenge).expect("challenge is serializable");
+        let request = request_for(&doc, Some(crawler.verifying_key()), &payload);
+        let reply = responder.respond(&request);
+        assert!(!reply.is_empty());
+        let response: ChallengeResponse =
+            serde_json::from_slice(&reply).expect("reply is a ChallengeResponse");
+        assert_eq!(response.shard, shard);
+        assert_eq!(response.nonce, challenge.nonce);
+        assert_eq!(response.openings.len(), challenge.leaves.len());
+        assert!(verify_storage_challenge(&challenge, &response, tree.root()).is_ok());
+    }
+
+    #[test]
+    fn a_challenge_for_an_unknown_shard_gets_no_reply() {
+        use argus_core::ids::ShardId;
+
+        let (doc, crawler) = make_doc();
+        let responder = DaemonResponder::new(daemon_node());
+        let challenge = Challenge {
+            shard: ShardId(9),
+            leaves: vec![0, 1],
+            epoch: Epoch(4),
+            nonce: 7,
+        };
+        let payload = serde_json::to_vec(&challenge).expect("challenge is serializable");
+        let request = request_for(&doc, Some(crawler.verifying_key()), &payload);
+        assert!(responder.respond(&request).is_empty());
     }
 }

@@ -135,10 +135,10 @@ from colliding. On boot each instance logs its effective caps, e.g.
 
 ## The honest gate
 
-**A hoster's earning path is not live until the serving half ships.** The QUIC wire is real and
-the daemon's `validator` role now runs the live epoch loop (PoSt sweep → settle), but until a peer
-can be *asked* over the wire for a `Query`/`Challenge`, no hoster actually earns — so every
-multi-machine claim above is designed and unit-proven, not yet run between independent
-operators. The only fully-real, shippable product right now is the self-hosted `argus-api`
+**A hoster's earning path is not live end to end yet.** The QUIC wire is real, the daemon's
+`validator` role runs the live epoch loop (PoSt sweep → settle), and the daemon answers `Query`
+and `Challenge` requests over the wire — but the hoster's placement is not yet fed to the
+validator loop and the epoch seed is deterministic, so every multi-machine claim above is
+designed and unit-proven, not yet run between independent operators. The only fully-real, shippable product right now is the self-hosted `argus-api`
 (personal search, no earning). Treat this page as the *plan* for hosting, and
 [security.md](security.md) as the current state.

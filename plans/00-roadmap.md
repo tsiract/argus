@@ -82,24 +82,22 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
 - Module: **post-v1 P8 — node serving loop + open protocol gaps — in progress.** The in-repo v1
   arc (phases 01–07) is unchanged at `72 / 72`; post-v1 work is tracked separately and does not
   move that tally.
-- Task: last finished was **P8 slice 4** (the daemon's `Query` request handler):
-  `argus-node`'s [`serving.rs`](../crates/argus-node/src/serving.rs) now also
-  answers an inbound `Query` from the daemon's index: hits are collected
-  per (doc, term) match (deduplicated by doc, capped at `limit`), each hit
-  carries a Merkle inclusion proof against the response's
-  `postings_root` (leaves from
-  [`argus_query::posting_leaf`](../crates/argus-query/src/lib.rs)), and
-  the response pins to the index root unless the query names a snapshot.
-  Proven by the `serving::tests::a_query_is_answered_with_proof_carrying_hits`
-  and `serving::tests::a_query_with_unknown_terms_returns_no_hits`
-  cases (the inclusion proofs verify via
-  `argus_core::merkle::verify_inclusion`). The `Challenge` handler is
-  the next slice.
+- Task: last finished was **P8 slice 5** (the daemon's `Challenge` request
+  handler): `argus-node`'s [`serving.rs`](../crates/argus-node/src/serving.rs)
+  now also answers an inbound `Challenge` for a shard the daemon holds
+  (`DaemonResponder::hold_shard`) with the challenged leaf values and
+  their Merkle proofs (PoSt, via
+  [`answer_storage_challenge`](../crates/argus-storage/src/proofs.rs)); a
+  challenge for a shard the daemon does not hold gets an empty frame
+  (silence the verifier records as a fault). Proven by
+  `serving::tests::a_challenge_for_a_held_shard_is_answered_with_verifiable_openings`
+  and `serving::tests::a_challenge_for_an_unknown_shard_gets_no_reply`.
+  All three request handlers (`CrawledDoc`, `Query`, `Challenge`) are now
+  wired on the wire.
 - State: idle
-- Next action: **post-v1 P8** — the remaining tasks: the daemon's
-  `Challenge` handler (PoSt leaf openings), the daemon's own query-role
-  API at `api_bind`, epoch seed generation, the BFT round protocol,
-  and the cross-crawler PoC resolver — per
+- Next action: **post-v1 P8** — the remaining tasks: the daemon's own
+  query-role API at `api_bind`, epoch seed generation, the BFT round
+  protocol, and the cross-crawler PoC resolver — per
   [08-post-v1-priorities.md](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps).
   The in-repo v1 arc is done (`72 / 72`); the auditor's sign-off remains out-of-band.
 
@@ -113,12 +111,13 @@ The post-audit review surfaced four gaps; none is a missing module task:
 - **(ii) No crawler stealth / Cloudflare evasion — by design.** The project's answer to
   anti-bot defences is economic and cryptographic (many egress peers + PoC verification of
   fetched bytes), not HTTP/TLS fingerprint impersonation.
-- **(iii) The network transport's serving half is still in-process — in progress (P8).** The QUIC
-  wire (`Libp2pNetwork`) and live discovery (seeds → DNS → Kademlia DHT) now ship behind the
-  `libp2p` feature; the daemon's per-request `Challenge` handler is the
-  remaining piece (the `CrawledDoc` admission handler and the `Query`
-  answer handler are wired —
-  [serving.rs](../crates/argus-node/src/serving.rs)) —
+- **(iii) The network transport's serving half is wired — closed for the three
+  handlers (P8).** The QUIC wire (`Libp2pNetwork`), live discovery (seeds → DNS
+  → Kademlia DHT), and the daemon's per-request handlers (`CrawledDoc`
+  admission, `Query` answer, `Challenge` PoSt openings —
+  [serving.rs](../crates/argus-node/src/serving.rs)) all ship. What remains for
+  P8 is the query-role API at `api_bind`, epoch seed generation, the BFT round
+  protocol, and the cross-crawler PoC resolver —
   [08 · P8](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps)
   ([plans/08-post-v1-priorities.md](08-post-v1-priorities.md), P1–P7 shipped).
 - **(iv) `argus-node --api-bind` is a forward-looking field.** Today the HTTP API/UI is served

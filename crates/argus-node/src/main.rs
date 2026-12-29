@@ -23,11 +23,11 @@ use std::time::Duration;
 #[cfg(any(feature = "libp2p", test))]
 mod validator;
 
-// The daemon's per-request wire handlers (`serving.rs`). This slice
-// handles `CrawledDoc` requests (verify the peer's signature with its
-// recovered public key, then admit into the index) and `Query` requests
-// (answer from the index with proof-carrying hits); the `Challenge`
-// handler lands in a later slice.
+// The daemon's per-request wire handlers (`serving.rs`): `CrawledDoc`
+// requests (verify the peer's signature with its recovered public key, then
+// admit into the index), `Query` requests (answer from the index with
+// proof-carrying hits), and `Challenge` requests (open the challenged shard
+// leaves to prove storage).
 #[cfg(any(feature = "libp2p", test))]
 mod serving;
 
@@ -223,8 +223,7 @@ async fn run_node(cli: Cli, config: NodeConfig) -> Result<()> {
     // The validator loop (PoSt sweep → settle) starts with the wire below, in
     // `boot_network`, where it has a network to sweep over.
     // The per-request handlers (`serving.rs`) are installed on the wire in
-    // `boot_network`: the `CrawledDoc` and `Query` handlers are wired; the
-    // `Challenge` handler lands in later slices.
+    // `boot_network`: the `CrawledDoc`, `Query`, and `Challenge` handlers.
     // TODO(api): if the query role is set, serve the API (see `argus-api`).
     Ok(())
 }
@@ -501,9 +500,9 @@ async fn boot_network(cli: &Cli, config: &NodeConfig) -> Result<()> {
 
     // Install the daemon's per-request handlers: inbound `CrawledDoc`
     // requests are verified with the peer's recovered public key and
-    // admitted into the daemon's index, and inbound `Query` requests are
-    // answered from that index with proof-carrying hits. The `Challenge`
-    // handler lands in later slices.
+    // admitted into the daemon's index, inbound `Query` requests are
+    // answered from that index with proof-carrying hits, and inbound
+    // `Challenge` requests open the challenged shard leaves (PoSt).
     let responder: Arc<dyn argus_net::WireResponder> =
         Arc::new(serving::DaemonResponder::new(net.node_id()));
     net.set_responder(responder)

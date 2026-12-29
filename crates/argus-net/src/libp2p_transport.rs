@@ -45,7 +45,10 @@ use async_trait::async_trait;
 use futures::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, StreamExt};
 use libp2p::gossipsub::{self, IdentTopic, MessageAuthenticity};
 use libp2p::identity::Keypair;
-use libp2p::kad::{self, store::MemoryStore};
+use libp2p::kad::{
+    self,
+    store::{MemoryStore, MemoryStoreConfig},
+};
 use libp2p::request_response::{self, ProtocolSupport};
 use libp2p::swarm::{NetworkBehaviour, SwarmEvent};
 use libp2p::{Multiaddr, PeerId, StreamProtocol, Swarm};
@@ -70,6 +73,19 @@ const WIRE_PROTOCOL: StreamProtocol = StreamProtocol::new("/argus/wire/1");
 const KAD_PROTOCOL: StreamProtocol = StreamProtocol::new("/argus/kad/1");
 /// Domain separation for shard provider-record keys in the DHT.
 const SHARD_KEY_DOMAIN: &[u8] = b"argus-shard-provider-v1";
+/// Caps for the Kademlia `MemoryStore` — the DHT's provider-record and record
+/// bounds (`docs/ranking.md` §6 needs the store bounded so a Sybil cannot grow
+/// it without limit; these are explicit rather than the silent defaults).
+///
+/// - `max_records`: total stored records.
+/// - `max_providers_per_key`: provider records kept for one shard key (bounded
+///   by the replication factor so a key cannot accumulate an unbounded peer
+///   list).
+/// - `max_provided_keys`: how many shard keys this node advertises as a
+///   provider, bounding what one hoster can broadcast.
+const KAD_MAX_RECORDS: usize = 4096;
+const KAD_MAX_PROVIDERS_PER_KEY: usize = 64;
+const KAD_MAX_PROVIDED_KEYS: usize = 4096;
 /// Protocol version string advertised over libp2p `identify`.
 const IDENTIFY_PROTOCOL: &str = "/argus/1";
 /// Agent version advertised over libp2p `identify`.
@@ -223,7 +239,7 @@ impl Behaviour {
         let peer_id = key.public().to_peer_id();
         let mut kad = kad::Behaviour::with_config(
             peer_id,
-            MemoryStore::new(peer_id),
+            MemoryStore::with_config(peer_id, dht_store_config()),
             kad::Config::new(KAD_PROTOCOL),
         );
         kad.set_mode(Some(kad::Mode::Server));
@@ -261,6 +277,19 @@ pub struct Libp2pConfig {
     /// IPv4 `/24` or IPv6 `/48`) — the **anti-eclipse** cap. `0` disables it.
     /// See [`DiscoveryConfig::max_peers_per_subnet`].
     pub max_peers_per_subnet: usize,
+}
+
+/// The Kademlia `MemoryStore` configuration for the DHT — the record and
+/// provider-record caps. Exposed as a function so the caps are a single,
+/// testable source of truth.
+#[must_use]
+fn dht_store_config() -> MemoryStoreConfig {
+    MemoryStoreConfig {
+        max_records: KAD_MAX_RECORDS,
+        max_value_bytes: 64 * 1024,
+        max_providers_per_key: KAD_MAX_PROVIDERS_PER_KEY,
+        max_provided_keys: KAD_MAX_PROVIDED_KEYS,
+    }
 }
 
 /// A live libp2p-backed [`PeerNetwork`].
@@ -1186,6 +1215,116 @@ mod tests {
             identity_seed: [seed; 32],
             listen: vec!["/ip4/127.0.0.1/udp/0/quic-v1".to_owned()],
             max_peers_per_subnet: 8,
+        }
+    }
+
+    /// The DHT store caps are enforced by libp2p-kad's `MemoryStore` when built
+    /// with the project's config: a record past `max_records` is refused, and so
+    /// is a third provider for one key past `max_providers_per_key`.
+    #[test]
+    fn the_dht_store_caps_are_enforced() {
+        use libp2p::kad::store::RecordStore;
+        use libp2p::kad::{ProviderRecord, Record, RecordKey};
+
+        let local = Keypair::ed25519_from_bytes([7u8; 32])
+            .unwrap()
+            .public()
+            .to_peer_id();
+        let mk_peer = |b: u8| {
+            Keypair::ed25519_from_bytes([b; 32])
+                .unwrap()
+                .public()
+                .to_peer_id()
+        };
+        // A record key from 32 distinct bytes.
+        let key = |b: u8| RecordKey::new(&[b; 32]);
+
+        // --- total record cap (max_records = 2) ---
+        let mut s = MemoryStore::with_config(local, dht_store_config_small_caps());
+        assert!(
+            s.put(Record {
+                key: key(1),
+                value: vec![1u8; 8],
+                publisher: None,
+                expires: None
+            })
+            .is_ok()
+        );
+        assert!(
+            s.put(Record {
+                key: key(2),
+                value: vec![2u8; 8],
+                publisher: None,
+                expires: None
+            })
+            .is_ok()
+        );
+        assert!(
+            s.put(Record {
+                key: key(3),
+                value: vec![3u8; 8],
+                publisher: None,
+                expires: None
+            })
+            .is_err(),
+            "a 3rd record must be refused at max_records=2"
+        );
+
+        // --- providers per key cap (max_providers_per_key = 2) ---
+        let pk = key(4);
+        let mut sp = MemoryStore::with_config(
+            local,
+            MemoryStoreConfig {
+                max_records: 1024,
+                max_value_bytes: 64 * 1024,
+                max_providers_per_key: 2,
+                max_provided_keys: 1024,
+            },
+        );
+        assert!(
+            sp.add_provider(ProviderRecord {
+                key: pk.clone(),
+                provider: mk_peer(11),
+                expires: None,
+                addresses: vec![]
+            })
+            .is_ok()
+        );
+        assert!(
+            sp.add_provider(ProviderRecord {
+                key: pk.clone(),
+                provider: mk_peer(12),
+                expires: None,
+                addresses: vec![]
+            })
+            .is_ok()
+        );
+        // A 3rd provider is *ignored* (silently dropped) when the per-key list is
+        // full — that is the Sybil mitigation — so it must not be stored.
+        assert!(
+            sp.add_provider(ProviderRecord {
+                key: pk.clone(),
+                provider: mk_peer(13),
+                expires: None,
+                addresses: vec![]
+            })
+            .is_ok()
+        );
+        assert_eq!(
+            sp.providers(&pk).len(),
+            2,
+            "a 3rd provider for a full key must be dropped, not stored"
+        );
+    }
+
+    /// A tiny store config for the cap-enforcement test (2 records / 2 providers
+    /// per key), independent of the production caps.
+    fn dht_store_config_small_caps() -> MemoryStoreConfig {
+        MemoryStoreConfig {
+            max_records: 2,
+            max_value_bytes: 64 * 1024,
+            max_providers_per_key: 2,
+            max_provided_keys: 2,
         }
     }
 

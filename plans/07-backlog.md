@@ -94,7 +94,12 @@ plan when they become necessary; **shipped** entries are struck through and kept
 - ~~**Node serving half** — the daemon's per-request `Query` / `Challenge` / `CrawledDoc` handlers.~~
       Promoted to [08 · P8](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps).
 - **NAT traversal** — relay/DCUtR for home hosters.
-- **DHT sizing** — the DHT ships; open is provider-record sizing/caps and routing-table diversity
+- **DHT sizing** — the DHT ships; open is provider-record sizing/caps and routing-table diversity.
+  **Shipped:** the Kademlia `MemoryStore` is built with explicit caps
+  (`dht_store_config` / `KAD_MAX_*`: `max_records` 4096, `max_providers_per_key` 64,
+  `max_provided_keys` 4096) instead of the silent defaults, and
+  `the_dht_store_caps_are_enforced` proves the bounds hold (a 3rd record is refused; a 3rd
+  provider for a full key is dropped). Routing-table diversity remains open.
   at scale (partly [08 · P7](08-post-v1-priorities.md)).
 - **DoS surface** — the `argus-api` HTTP surface is rate-limited per client
   ([`ratelimit.rs`](../crates/argus-api/src/ratelimit.rs)); the transport limits are

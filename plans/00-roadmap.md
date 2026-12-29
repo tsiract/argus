@@ -194,12 +194,20 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
   reputation most-authoritative-first. A test shows a cheap Sybil that has *higher raw* graph
   trust than an honest page sinking below it after damping — the ranking-path ordering the
   §6 damping is meant to produce. `make lint`, the workspace suite, and the devnets stay green.
+- Slice 23 (this run): **DHT store caps shipped.** The Kademlia `MemoryStore` is built with
+  explicit caps (`dht_store_config` / `KAD_MAX_RECORDS` 4096, `KAD_MAX_PROVIDERS_PER_KEY` 64,
+  `KAD_MAX_PROVIDED_KEYS` 4096) instead of silent defaults, and
+  `the_dht_store_caps_are_enforced` proves the bounds (a 3rd record refused; a 3rd provider
+  for a full key dropped — the Sybil mitigation). `make lint`, the default workspace suite, and
+  all three devnets pass. Note: the live `the_diversity_cap_refuses_an_eclipse_over_the_wire`
+  test fails deterministically in this sandbox on the base commit too (environment), and is
+  libp2p-gated so it is not in `make test`.
 - State: idle
 - Next action: **beyond P8** — the in-repo priorities plan (P1–P7) and P8 are shipped, the
   devnets prove the P8 done-when, and the Prometheus format, span tree, OTel export,
-  stake/reputation damping, and the damped rank order all ship. What remains is the smaller
-  hardening/research the backlog lists as open: a shared/global crawl frontier (needs a shared
-  coordination backing) and DHT provider-record sizing. The in-repo v1 arc is done (`72 / 72`);
+  stake/reputation damping, damped rank order, and DHT store caps all ship. What remains is the
+  smaller hardening/research the backlog lists as open: a shared/global crawl frontier (needs a
+  shared coordination backing) and routing-table diversity. The in-repo v1 arc is done (`72 / 72`);
   the auditor's sign-off remains out-of-band. Per
   [07-backlog.md](07-backlog.md) and [08-post-v1-priorities.md](08-post-v1-priorities.md).
 

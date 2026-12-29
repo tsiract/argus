@@ -209,7 +209,8 @@ flowchart LR
     shard query with proof-carrying hits, challenge storage (PoSt), admit a signed `CrawledDoc`.
     **Shipped:** the `CrawledDoc` half ([`serving.rs`](../crates/argus-node/src/serving.rs)) —
     a signed doc is verified with the peer's recovered public key and admitted into the index;
-    the `Query` and `Challenge` halves are the next slice.
+    and the `Query` half (an inbound `Query` is answered from the index with
+    proof-carrying hits). The `Challenge` half is the next slice.
   - [x] `argus-node` — the **live node loop** (`TODO(consensus)`): run the validator/epoch loop
     and the PoSt fault-detection sweep, so `EpochLoop::settle` is called from a running node
     ([security.md §8.2](../docs/security.md)).

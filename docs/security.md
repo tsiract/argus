@@ -196,13 +196,17 @@ Ordered roughly by security impact:
    seed; its origin is not implemented.
 4. **Real BFT consensus** — only quorum math; no propose/vote/commit rounds
    ([lib.rs](../crates/argus-consensus/src/lib.rs)).
-5. **libp2p transport's serving half** — the QUIC wire ships (`Libp2pNetwork`), and live
-   discovery now does too (seeds → DNS → Kademlia DHT provider records, keyed by `ShardId`);
-   the daemon's `CrawledDoc`, `Query`, and `Challenge` request handlers are wired
-   ([`serving.rs`](../crates/argus-node/src/serving.rs) — a signed doc is verified with the
-   peer's recovered public key and admitted into the index, a `Query` is answered from the
-   index with proof-carrying hits, and a `Challenge` for a held shard is answered with PoSt
-   leaf openings).
+5. **libp2p transport's serving half** — **closed for the handlers (P8).** The QUIC wire
+   ships (`Libp2pNetwork`), live discovery does too (seeds → DNS → Kademlia DHT provider
+   records, keyed by `ShardId`), and the daemon's `CrawledDoc`, `Query`, and `Challenge`
+   request handlers are wired ([`serving.rs`](../crates/argus-node/src/serving.rs) — a signed
+   doc is verified with the peer's recovered public key and admitted into the index, a
+   `Query` is answered from the index with proof-carrying hits, and a `Challenge` for a
+   held shard is answered with PoSt leaf openings). The query role's **HTTP surface** now
+   ships too: `api_bind` serves `/health`, `/search` (proof-carrying hits verified by a
+   light client), `/stats`, and `/metrics` from the same index the wire handlers answer
+   from ([`api.rs`](../crates/argus-node/src/api.rs)). Remaining: the hoster's shard
+   placement feeding the validator commitments (TODO(host)).
 6. **Cross-crawler PoC resolver** — PoC *signature* admission is shipped
    ([poc.rs](../crates/argus-crawler/src/poc.rs)); the two-crawler disagreement / challenge
    window is spec only.
@@ -266,9 +270,8 @@ frozen constant is a hard fork by definition.
 | Handshake authentication | a forged, replayed, or cross-network handshake is rejected before any payload is trusted | `argus-net/src/{handshake,signer}.rs` |
 | Snapshot commit co-signatures | a commit that names enough signer IDs but carries forged signature bytes is rejected | `argus-consensus/src/lib.rs` |
 
-**Explicitly out of scope** (specified, not built — see §4 and §8): epoch-seed generation, a real
-BFT round protocol, the daemon's query-role API at `api_bind`, and the cross-crawler PoC
-resolver. `Receipt.signature` byte verification
+**Explicitly out of scope** (specified, not built — see §4 and §8): epoch-seed generation, a
+real BFT round protocol, and the cross-crawler PoC resolver. `Receipt.signature` byte verification
 is the one remaining unchecked signature. Findings that reduce to these known gaps are expected;
 the audit's value is in the *shipped* verification core above — now including the signed handshake,
 the registration PoW ticket, cryptographic commit-signature verification, and stake slashing driven

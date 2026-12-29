@@ -202,10 +202,13 @@ dependencies = [
  "argus-query",
  "argus-reputation",
  "argus-storage",
+ "axum",
  "clap",
  "hex",
+ "serde",
  "serde_json",
  "tokio",
+ "tower",
  "tracing",
  "tracing-subscriber",
 ]

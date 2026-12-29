@@ -2,7 +2,8 @@
 //!
 //! Responsibilities by role (`--role`, repeatable):
 //! - `hoster`   store index shards + blobs, answer retrievals, obey PoSt challenges
-//! - `query`    serve the HTTP API consumed by AI agents
+//! - `query`    serve the HTTP API at `api_bind`, proof-carrying `/search`
+//!   plus `/health`, `/stats`, `/metrics`
 //! - `crawler`  fetch and submit documents
 //! - `validator` vote on snapshots, slashing, settlement
 //!
@@ -15,6 +16,8 @@ use argus_core::config::{BootstrapPhase, NodeConfig, ResourceLimits, Role};
 use argus_storage::{CapacityGuard, ContentStore};
 use clap::{Args, Parser, Subcommand};
 use std::path::{Path, PathBuf};
+#[cfg(feature = "libp2p")]
+use std::sync::Arc;
 use std::time::Duration;
 
 // The validator loop is driven from the wire (`boot_network`, `libp2p`) and
@@ -22,6 +25,12 @@ use std::time::Duration;
 // two builds — a plain build has neither a network nor the tests to use it.
 #[cfg(any(feature = "libp2p", test))]
 mod validator;
+
+// The daemon's own HTTP query-role surface (`api.rs`): `/health`, `/search`,
+// `/stats`, `/metrics`, served at `api_bind` when the query role is set.
+// `/search` runs the same answer path the wire handlers use.
+#[cfg(any(feature = "libp2p", test))]
+mod api;
 
 // The daemon's per-request wire handlers (`serving.rs`): `CrawledDoc`
 // requests (verify the peer's signature with its recovered public key, then
@@ -222,9 +231,6 @@ async fn run_node(cli: Cli, config: NodeConfig) -> Result<()> {
 
     // The validator loop (PoSt sweep → settle) starts with the wire below, in
     // `boot_network`, where it has a network to sweep over.
-    // The per-request handlers (`serving.rs`) are installed on the wire in
-    // `boot_network`: the `CrawledDoc`, `Query`, and `Challenge` handlers.
-    // TODO(api): if the query role is set, serve the API (see `argus-api`).
     Ok(())
 }
 
@@ -456,7 +462,6 @@ async fn boot_network(cli: &Cli, config: &NodeConfig) -> Result<()> {
     use argus_core::time::Epoch;
     use argus_econ::meter::Rates;
     use argus_net::{GenesisSpec, Libp2pConfig, Libp2pNetwork, PeerNetwork};
-    use std::sync::Arc;
     use tokio::sync::Semaphore;
 
     /// The gossip topic snapshot commits travel on.
@@ -503,11 +508,33 @@ async fn boot_network(cli: &Cli, config: &NodeConfig) -> Result<()> {
     // admitted into the daemon's index, inbound `Query` requests are
     // answered from that index with proof-carrying hits, and inbound
     // `Challenge` requests open the challenged shard leaves (PoSt).
-    let responder: Arc<dyn argus_net::WireResponder> =
+    //
+    // The same responder is what the query role's HTTP surface reads, so a
+    // peer over the wire and an agent over HTTP see one corpus.
+    let responder: Arc<crate::serving::DaemonResponder> =
         Arc::new(serving::DaemonResponder::new(net.node_id()));
-    net.set_responder(responder)
+    net.set_responder(Arc::clone(&responder) as Arc<dyn argus_net::WireResponder>)
         .await
         .context("installing the wire request responder")?;
+
+    // The query role's HTTP surface at `api_bind`: `/health`, `/search`,
+    // `/stats`, `/metrics`. It shares the responder's index, so `/search`
+    // returns what a peer would get over the wire.
+    //
+    // Without it the node still serves its wire role; a taken port degrades
+    // the HTTP surface rather than the node.
+    if config.has_role(Role::Query) {
+        let api_bind = config
+            .api_bind
+            .clone()
+            .unwrap_or_else(|| "127.0.0.1:8080".to_owned());
+        let genesis_for_api = genesis.clone();
+        tokio::spawn(async move {
+            if let Err(error) = api::serve(&api_bind, responder, Arc::new(genesis_for_api)).await {
+                tracing::warn!(%api_bind, %error, "query-role API failed to serve");
+            }
+        });
+    }
 
     net.subscribe(SNAPSHOT_TOPIC)
         .await

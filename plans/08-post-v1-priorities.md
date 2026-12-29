@@ -222,9 +222,13 @@ flowchart LR
     and calls `EpochLoop::settle`; the `validator` role arms it in `boot_network`. `PostOutcome::proven`
     now carries the hoster id so each meter is attributed to its earner. Proven by
     `validator::tests::a_failed_post_sweep_is_detected_and_slashed` (a deleter's whole stake is seized).
-  - [ ] `argus-node` — serve the **query-role API** (`TODO(api)`): stand up the daemon's own HTTP
-    surface at `api_bind` (today that is the separate [`argus-api`](../crates/argus-api) binary) —
-    this is also the vehicle for **P6**'s `/rewards` and for [audit-gap (iv)](00-roadmap.md#audit-gaps--status).
+  - [x] `argus-node` — serve the **query-role API** (`TODO(api)`): the daemon's own HTTP surface
+    at `api_bind` — `/health`, `/search` (proof-carrying hits verified client-side via
+    `result_leaf`/`verify_and_rank`), `/stats`, `/metrics`, reading the same index the wire
+    handlers answer `Query` from ([`api.rs`](../crates/argus-node/src/api.rs)). This is also the
+    vehicle for **P6**'s `/rewards` and for [audit-gap (iv)](00-roadmap.md#audit-gaps--status).
+    Today the full engine (crawl/feeds/ranking terms) lives in the separate [`argus-api`](../crates/argus-api)
+    binary, which keeps that role.
   - [x] `argus-consensus` — **verify commit signature bytes** over the commit digest, not only the
     signer-ID quorum ([lib.rs](../crates/argus-consensus/src/lib.rs); [security.md §8.1](../docs/security.md)).
     **Shipped:** a new [`Verifier`](../crates/argus-core/src/crypto.rs) seam in `argus-core` (the

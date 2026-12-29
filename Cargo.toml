@@ -40,6 +40,7 @@ tokio = { version = "1", features = ["full"] }
 # gives the scatter-gather loop a concurrent fan-out over an unbounded committee.
 futures = "0.3"
 axum = "0.7"
+tower = "0.5"
 tower-http = { version = "0.5", features = ["trace", "cors", "fs"] }
 
 # --- outbound HTTP (local crawler / feed follower) ---

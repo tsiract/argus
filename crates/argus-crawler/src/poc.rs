@@ -216,6 +216,17 @@ impl Indexer {
         self.forward.get(doc_id)
     }
 
+    /// The source URL of a document, if held.
+    ///
+    /// The serving layer uses this to show an agent *where* a hit came from;
+    /// without it a query answer could only carry a content hash.
+    #[must_use]
+    pub fn url(&self, doc_id: &DocId) -> Option<&str> {
+        self.forward
+            .get(doc_id)
+            .map(|record| record.source_url.as_str())
+    }
+
     /// Number of distinct documents held.
     #[must_use]
     pub fn len(&self) -> usize {

@@ -95,11 +95,11 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
   All three request handlers (`CrawledDoc`, `Query`, `Challenge`) are now
   wired on the wire.
 - State: idle
-- Next action: **post-v1 P8** — the remaining tasks: the daemon's own
-  query-role API at `api_bind`, epoch seed generation, the BFT round
+- Next action: **post-v1 P8** — the remaining tasks: epoch seed generation, the BFT round
   protocol, and the cross-crawler PoC resolver — per
   [08-post-v1-priorities.md](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps).
-  The in-repo v1 arc is done (`72 / 72`); the auditor's sign-off remains out-of-band.
+  The query-role API at `api_bind` shipped (slice 6). The in-repo v1 arc is done (`72 / 72`);
+  the auditor's sign-off remains out-of-band.
 
 ### Audit gaps — status
 
@@ -120,10 +120,13 @@ The post-audit review surfaced four gaps; none is a missing module task:
   protocol, and the cross-crawler PoC resolver —
   [08 · P8](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps)
   ([plans/08-post-v1-priorities.md](08-post-v1-priorities.md), P1–P7 shipped).
-- **(iv) `argus-node --api-bind` is a forward-looking field.** Today the HTTP API/UI is served
-  by the `argus-api` binary ([docs/requirements.md §Networking](../docs/requirements.md));
-  the daemon's own query-role server lands with those request handlers —
-  [08 · P8](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps).
+- **(iv) `argus-node --api-bind` now serves the query role — closed (P8 slice 6).**
+  `--api-bind` (or `api_bind` in config) starts the daemon's own HTTP surface
+  ([`api.rs`](../crates/argus-node/src/api.rs)) at boot: `/health`, `/search` (proof-carrying
+  hits with a `results_root` a light client verifies), `/stats`, and `/metrics`, reading the
+  same index the wire handlers answer `Query` from. Before this it was read at boot and never
+  served. The self-hosted `argus-api` binary remains for the full engine (crawl/feeds/ranking
+  terms) on its own account.
 
 ## Definition of done (project)
 

@@ -69,8 +69,58 @@ impl DaemonResponder {
         }
     }
 
+    /// This responder's identity — the Argus id it answers as.
+    #[must_use]
+    pub fn node_id(&self) -> NodeId {
+        self.responder
+    }
+
+    /// The forward record for `doc_id`, if the index holds it.
+    ///
+    /// The HTTP query-role API uses it to give an agent the document's URL
+    /// and title alongside the wire hit's content hash and score.
+    #[must_use]
+    pub fn index_record(&self, doc_id: &DocId) -> Option<argus_index::DocRecord> {
+        let index = self.index.lock().ok()?;
+        index.document(doc_id).cloned()
+    }
+
+    /// Answer a wire `Query` payload, returning the serialized
+    /// [`QueryResponse`].
+    ///
+    /// This runs the same answer logic the `WireResponder` uses, so the HTTP
+    /// `/search` endpoint and a peer over the wire share one answer path (the
+    /// HTTP layer then re-commits the returned hits with a light-client leaf).
+    #[must_use]
+    pub fn answer_query_for(&self, payload: &[u8]) -> Vec<u8> {
+        let Ok(query) = serde_json::from_slice::<Query>(payload) else {
+            return Vec::new();
+        };
+        let hits = self.query_hits(&query);
+        let leaves: Vec<Hash> = hits.iter().map(posting_leaf).collect();
+        let tree = MerkleTree::new(leaves);
+        let proofs: Vec<_> = (0..hits.len())
+            .map(|i| tree.proof(i).expect("every hit has an inclusion proof"))
+            .collect();
+        let response = QueryResponse {
+            responder: self.responder,
+            hits,
+            postings_root: tree.root(),
+            proofs,
+            snapshot: query.snapshot.unwrap_or_else(|| self.index_root()),
+            receipt: Receipt {
+                responder: self.responder,
+                requester: self.responder,
+                nonce: query.nonce,
+                epoch: Epoch::GENESIS,
+                units: 0,
+                signature: Vec::new(),
+            },
+        };
+        serde_json::to_vec(&response).unwrap_or_default()
+    }
+
     /// Number of documents the daemon's index holds.
-    #[cfg(test)]
     #[must_use]
     pub fn index_len(&self) -> usize {
         self.index.lock().expect("index lock").len()

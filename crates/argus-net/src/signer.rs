@@ -137,6 +137,7 @@ impl VerifierTrait for Ed25519Verifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use argus_core::crypto::Signer;
 
     fn signer(seed: u8) -> Ed25519Signer {
         Ed25519Signer::from_seed(&[seed; 32])
@@ -148,7 +149,7 @@ mod tests {
         let message = b"query nonce 42";
         let signature = signer.sign(message);
         assert_eq!(signature.len(), ED25519_SIGNATURE_BYTES);
-        assert!(signer.verify(message, &signature));
+        assert!(Signer::verify(&signer, message, &signature));
         assert!(signer.verifying_key().verify(message, &signature));
     }
 
@@ -156,7 +157,7 @@ mod tests {
     fn a_tampered_message_fails() {
         let signer = signer(2);
         let signature = signer.sign(b"original");
-        assert!(!signer.verify(b"tampered", &signature));
+        assert!(!Signer::verify(&signer, b"tampered", &signature));
     }
 
     #[test]
@@ -164,31 +165,31 @@ mod tests {
         let signer = signer(3);
         let mut signature = signer.sign(b"payload");
         signature[0] ^= 0xff;
-        assert!(!signer.verify(b"payload", &signature));
+        assert!(!Signer::verify(&signer, b"payload", &signature));
     }
 
     #[test]
     fn identity_is_bound_to_the_public_key() {
         let key = signer(4);
-        let node_id = key.node_id();
+        let node_id = Signer::node_id(&key);
         // Rebuild the public half only and recover the same identity.
         let verifier = Ed25519Verifier::from_bytes(&key.public_key_bytes()).expect("valid key");
         assert_eq!(verifier.node_id(), node_id);
         // A different key yields a different identity.
-        assert_ne!(signer(5).node_id(), node_id);
+        assert_ne!(Signer::node_id(&signer(5)), node_id);
     }
 
     #[test]
     fn seed_round_trips() {
         let signer = signer(6);
         let restored = Ed25519Signer::from_seed(&signer.to_seed());
-        assert_eq!(restored.node_id(), signer.node_id());
+        assert_eq!(Signer::node_id(&restored), Signer::node_id(&signer));
         assert_eq!(restored.public_key_bytes(), signer.public_key_bytes());
     }
 
     #[test]
     fn a_signature_is_not_valid_under_a_different_key() {
         let signature = signer(7).sign(b"msg");
-        assert!(!signer(8).verify(b"msg", &signature));
+        assert!(!Signer::verify(&signer(8), b"msg", &signature));
     }
 }

@@ -35,7 +35,7 @@ pub use site::{
     Component, OptimizationConfig, QualityScore, SiteBook, SiteProfile, SiteSignals,
     effective_quality, score as score_optimization,
 };
-pub use trust::{TrustConfig, TrustGraph, TrustScores};
+pub use trust::{TrustConfig, TrustGraph, TrustScores, damp_by_stake_and_reputation};
 
 use std::collections::BTreeMap;
 

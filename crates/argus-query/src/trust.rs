@@ -10,10 +10,9 @@
 //! graph, and nothing else. It is a **pure function of the committed graph
 //! data** — the same edges always yield the same scores — which is what lets a
 //! consumer recompute it and treat a hoster's ordering as irrelevant (the
-//! project's "Trust term coupling" risk mitigation). The network-level damping
-//! by hoster **stake weight** and **reputation** (`docs/ranking.md` §5) is
-//! applied where that stake/reputation data lives; here we implement the
-//! graph-only core those layers damp.
+//! project's "Trust term coupling" risk mitigation). `damp_by_stake_and_reputation`
+//! below applies the network-level damping by hoster **stake weight** and
+//! **reputation** (`docs/ranking.md` §5) on top of this graph-only core.
 //!
 //! The score is a PageRank-style iteration with a teleport term, then
 //! **min–max normalized** to `[0, 1]` so it drops straight into
@@ -158,6 +157,19 @@ impl TrustGraph {
         };
         TrustScores { scores: normalized }
     }
+
+    /// Rank the graph, then damp each content's trust by its hoster's stake
+    /// weight and reputation (`damp_by_stake_and_reputation`). This is the
+    /// one-call form the ranking path uses per `docs/ranking.md` §5–6.
+    #[must_use]
+    pub fn rank_damped(
+        &self,
+        config: &TrustConfig,
+        stake: &std::collections::BTreeMap<Hash, f32>,
+        reputation: &std::collections::BTreeMap<Hash, f32>,
+    ) -> TrustScores {
+        damp_by_stake_and_reputation(&self.rank(config), stake, reputation)
+    }
 }
 
 /// Computed authority: `content_hash → trust in [0, 1]`.
@@ -184,6 +196,35 @@ impl TrustScores {
     pub fn is_empty(&self) -> bool {
         self.scores.is_empty()
     }
+}
+
+/// Damp a content's trust by its hoster's **stake weight** and **reputation**,
+/// per `docs/ranking.md` §6: a cheap Sybil farm cannot outweigh an honest,
+/// staked cluster. Each factor is clamped to `[0, 1]` so more stake or a better
+/// reputation never inflates a score above the graph's own authority — they can
+/// only leave it as is or pull it down.
+///
+/// `stake` and `reputation` are per content hash (the value the serving hoster
+/// brings for that content). A missing entry counts as `0.0`, i.e. fully damped.
+///
+/// This is the network layer the graph-only [`TrustScores::rank`] is damped by;
+/// the pure function shape means a consumer can recompute the damped order from
+/// the committed data plus the known stake/reputation.
+#[must_use]
+pub fn damp_by_stake_and_reputation(
+    scores: &TrustScores,
+    stake: &std::collections::BTreeMap<Hash, f32>,
+    reputation: &std::collections::BTreeMap<Hash, f32>,
+) -> TrustScores {
+    let mut damped: BTreeMap<Hash, f32> = BTreeMap::new();
+    for (hash, trust) in &scores.scores {
+        let stake_w = stake.get(hash).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+        let rep_w = reputation.get(hash).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+        // Multiplicative damping: an honest staked node (both ≈ 1) keeps its
+        // trust; a cheap Sybil (both small) is damped toward zero.
+        damped.insert(*hash, trust * stake_w * rep_w);
+    }
+    TrustScores { scores: damped }
 }
 
 #[cfg(test)]
@@ -251,5 +292,106 @@ mod tests {
         let scores = graph.rank(&TrustConfig::default());
         assert!(scores.is_empty());
         assert_eq!(scores.get(&h("x")), 0.0);
+    }
+
+    fn stake_rep(
+        entries: &[(&str, f32, f32)],
+    ) -> (
+        std::collections::BTreeMap<Hash, f32>,
+        std::collections::BTreeMap<Hash, f32>,
+    ) {
+        let mut stake = std::collections::BTreeMap::new();
+        let mut reputation = std::collections::BTreeMap::new();
+        for (label, stake_w, rep_w) in entries {
+            stake.insert(h(label), *stake_w);
+            reputation.insert(h(label), *rep_w);
+        }
+        (stake, reputation)
+    }
+
+    #[test]
+    fn damping_keeps_an_honest_staked_node_and_damps_a_cheap_sybil() {
+        // D → A → B → C. C is the authority page; A has inbound links so it
+        // carries nonzero trust (it is the cheap Sybil farm).
+        let mut graph = TrustGraph::new();
+        graph.add_document(h("d"), &[h("a")]);
+        graph.add_document(h("a"), &[h("b")]);
+        graph.add_document(h("b"), &[h("c")]);
+        let scores = graph.rank(&TrustConfig::default());
+        assert!(
+            scores.get(&h("a")) > 0.0,
+            "the Sybil page should carry trust"
+        );
+
+        // C is served by an honest hoster: full stake and reputation.
+        // A (the cheap Sybil farm) has low stake and reputation.
+        let (stake, reputation) = stake_rep(&[("c", 1.0, 1.0), ("a", 0.01, 0.1)]);
+        let damped = damp_by_stake_and_reputation(&scores, &stake, &reputation);
+
+        // C's trust is unchanged by the honest hoster's full stake/reputation.
+        assert!(
+            (damped.get(&h("c")) - scores.get(&h("c"))).abs() < f32::EPSILON,
+            "an honest hoster should keep the trust, got {} vs {}",
+            damped.get(&h("c")),
+            scores.get(&h("c"))
+        );
+        // A's trust is damped hard by the cheap Sybil's low stake/reputation.
+        assert!(
+            damped.get(&h("a")) < scores.get(&h("a")) * 0.02,
+            "a cheap Sybil should be damped, got {} vs {}",
+            damped.get(&h("a")),
+            scores.get(&h("a"))
+        );
+        // The honest authority still beats the damped Sybil.
+        assert!(damped.get(&h("c")) > damped.get(&h("a")));
+    }
+
+    #[test]
+    fn damping_is_identity_at_full_stake_and_reputation() {
+        let mut graph = TrustGraph::new();
+        graph.add_document(h("a"), &[h("b")]);
+        graph.add_document(h("b"), &[h("c")]);
+        let scores = graph.rank(&TrustConfig::default());
+        let (stake, reputation) = stake_rep(&[("a", 1.0, 1.0), ("b", 1.0, 1.0), ("c", 1.0, 1.0)]);
+        let damped = damp_by_stake_and_reputation(&scores, &stake, &reputation);
+        for hash in [h("a"), h("b"), h("c")] {
+            assert!(
+                (damped.get(&hash) - scores.get(&hash)).abs() < f32::EPSILON,
+                "full stake/reputation should be identity for {hash}"
+            );
+        }
+    }
+
+    #[test]
+    fn rank_damped_is_the_graph_rank_then_damped() {
+        let mut graph = TrustGraph::new();
+        graph.add_document(h("d"), &[h("a")]);
+        graph.add_document(h("a"), &[h("b")]);
+        graph.add_document(h("b"), &[h("c")]);
+        let (stake, reputation) = stake_rep(&[("c", 1.0, 1.0), ("a", 0.01, 0.1)]);
+        let damped = graph.rank_damped(&TrustConfig::default(), &stake, &reputation);
+        let plain = graph.rank(&TrustConfig::default());
+        // rank_damped == damp_by_stake_and_reputation(rank).
+        assert_eq!(damped.len(), plain.len());
+        for hash in [h("a"), h("b"), h("c"), h("d")] {
+            assert_eq!(
+                damped.get(&hash),
+                plain.get(&hash)
+                    * stake.get(&hash).copied().unwrap_or(0.0)
+                    * reputation.get(&hash).copied().unwrap_or(0.0)
+            );
+        }
+    }
+
+    #[test]
+    fn damping_damps_missing_entries_to_zero() {
+        let mut graph = TrustGraph::new();
+        graph.add_document(h("a"), &[h("b")]);
+        let scores = graph.rank(&TrustConfig::default());
+        // Only "b" has stake/reputation; "a" is missing → fully damped.
+        let (stake, reputation) = stake_rep(&[("b", 1.0, 1.0)]);
+        let damped = damp_by_stake_and_reputation(&scores, &stake, &reputation);
+        assert_eq!(damped.get(&h("a")), 0.0);
+        assert_eq!(damped.get(&h("b")), scores.get(&h("b")));
     }
 }

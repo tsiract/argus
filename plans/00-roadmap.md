@@ -181,13 +181,21 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
   (`a_traced_span_is_exported`) proves a traced span is exported, and a live node against a
   collector received the `POST /v1/traces` batch after a `/search`. `make lint`, the workspace
   suite, the `otel` node tests, and all three devnets stay green.
+- Slice 21 (this run): **network-level stake/reputation damping shipped.**
+  `damp_by_stake_and_reputation` and `TrustGraph::rank_damped` in
+  `crates/argus-query/src/trust.rs` implement the `docs/ranking.md` §6 damping: each content's
+  trust is scaled by its hoster's stake weight and reputation (clamped to [0,1], so they can
+  only lower, never inflate, a score). Pure and tested: an honest staked node keeps its trust,
+  a cheap Sybil (low stake + reputation) is damped toward zero, missing entries damp to zero,
+  and full stake/reputation is the identity. `make lint`, the workspace suite, and the devnets
+  stay green.
 - State: idle
 - Next action: **beyond P8** — the in-repo priorities plan (P1–P7) and P8 are shipped, the
-  devnets prove the P8 done-when, and the Prometheus format, the span tree, and the OTel export
-  ship. What remains is the smaller hardening/research the backlog lists as open: a shared/global
-  crawl frontier (needs a shared coordination backing), DHT provider-record sizing, and network
-  stake/reputation damping — none is a shipped-module task. The in-repo v1 arc is done (`72 / 72`);
-  the auditor's sign-off remains out-of-band. Per
+  devnets prove the P8 done-when, and the Prometheus format, span tree, OTel export, and
+  stake/reputation damping all ship. What remains is the smaller hardening/research the backlog
+  lists as open: a shared/global crawl frontier (needs a shared coordination backing) and DHT
+  provider-record sizing. The in-repo v1 arc is done (`72 / 72`); the auditor's sign-off
+  remains out-of-band. Per
   [07-backlog.md](07-backlog.md) and [08-post-v1-priorities.md](08-post-v1-priorities.md).
 
 ### Audit gaps — status

@@ -51,7 +51,10 @@ plan when they become necessary; **shipped** entries are struck through and kept
 
 - ~~**Trust(d) formal spec** — pin the exact content-anchored graph function + damping.~~
       Pinned: see `docs/ranking.md` §5 and `argus-query/src/trust.rs` (damped, min–max-normalized).
-      Network-level stake/reputation damping still open.
+      Shipped: `damp_by_stake_and_reputation` plus `TrustGraph::rank_damped`
+      (`crates/argus-query/src/trust.rs`) — the network-level stake/reputation damping of
+      §6, pure and tested (an honest staked node keeps its trust, a cheap Sybil is damped
+      toward zero).
 - **Query privacy** — `query_id` linkability; consider oblivious/blinded queries.
 - **Latency SLOs** — define p50/p99 targets and the committee `k` that meets them.
 - **Client library** — a typed Rust/TS client for agents beyond raw HTTP (overlaps

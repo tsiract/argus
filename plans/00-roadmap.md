@@ -93,13 +93,13 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
   `the_leader_collects_a_wire_vote_and_finalizes` runs two real `Libp2pNetwork` nodes over
   QUIC, the leader collects the follower's vote, and the resulting commit carries quorum and
   verifies against the committee. Test: `the_leader_applies_a_wire_vote_and_finalizes`
-  (wire responder applies a vote and finalizes, rejects a forged one). *Remaining gap:* the
-  driver is proven in-process and wired into the tick; a multi-process devnet shell that runs
-  two real node binaries in one epoch is the next step, and the cross-crawler PoC resolver.
+  (wire responder applies a vote and finalizes, rejects a forged one). A real two-process
+  devnet (`scripts/devnet-validators.sh`, `make devnet-validators`) runs two `argus-node`
+  binaries on distinct ports; the leader collects the follower's signed vote and both nodes
+  finalize a quorum commit (proven: both report finalized ticks). *Remaining gap:* the
+  cross-crawler PoC resolver.
 - State: idle
-- Next action: **post-v1 P8** — run a real two-node devnet end to end (drive the tick on both
-  binaries in one epoch) to confirm the wire exchange outside the in-process live test, then
-  the cross-crawler PoC resolver — per
+- Next action: **post-v1 P8** — the cross-crawler PoC resolver — per
   [08-post-v1-priorities.md](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps).
   The query-role API at `api_bind` (slice 6), epoch seed generation (slice 7), the BFT round
   (slice 8), peer-key committee wiring (slice 9), and the signed vote exchange (slice 10)

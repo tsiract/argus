@@ -21,16 +21,23 @@ use argus_core::crypto::{Hash, Signer};
 use argus_core::ids::NodeId;
 use argus_core::wire::{Vote, VoteAck};
 #[cfg(feature = "libp2p")]
+#[cfg_attr(not(test), allow(unused_imports))]
 use argus_net::PeerNetwork;
 #[cfg(feature = "libp2p")]
+#[cfg_attr(not(test), allow(unused_imports))]
 use argus_net::genesis::GenesisSpec;
 use argus_net::{WireRequest, WireResponder};
 
+#[cfg_attr(not(test), allow(unused_imports))]
 use argus_core::crypto::Verifier;
 
 /// The leader's vote responder: holds the current round and applies votes.
+#[cfg_attr(not(test), allow(dead_code))]
 pub struct ConsensusResponder {
     session: Mutex<Option<BftSession<argus_net::Ed25519Signer, argus_net::Ed25519Verifier>>>,
+    /// A finalized commit mirrored by the live leader, so a follower asking for
+    /// the current commit gets the same bytes the leader finalized.
+    committed: Mutex<Option<argus_core::wire::SnapshotCommit>>,
 }
 
 impl ConsensusResponder {
@@ -39,6 +46,7 @@ impl ConsensusResponder {
     pub fn new() -> Self {
         Self {
             session: Mutex::new(None),
+            committed: Mutex::new(None),
         }
     }
 
@@ -79,9 +87,24 @@ impl ConsensusResponder {
     /// Finalize the installed session when it has quorum, returning the commit.
     #[allow(dead_code)]
     pub fn finalize(&self) -> Option<argus_core::wire::SnapshotCommit> {
+        // A mirrored commit wins; otherwise finalize the installed session.
+        if let Ok(slot) = self.committed.lock() {
+            if let Some(commit) = slot.as_ref() {
+                return Some(commit.clone());
+            }
+        }
         let mut slot = self.session.lock().ok()?;
         let session = slot.as_mut()?;
         session.finalize().ok().flatten()
+    }
+
+    /// Mirror an already-finalized commit so a follower's "commit" request
+    /// returns the same bytes the leader finalized.
+    #[allow(dead_code)]
+    pub fn install_from_commit(&self, commit: &argus_core::wire::SnapshotCommit) {
+        if let Ok(mut slot) = self.committed.lock() {
+            *slot = Some(commit.clone());
+        }
     }
 
     /// Apply one inbound vote and return an ack.
@@ -122,6 +145,12 @@ impl ConsensusResponder {
 
 impl WireResponder for ConsensusResponder {
     fn respond(&self, request: &WireRequest<'_>) -> Vec<u8> {
+        // A "commit" request returns the current finalized commit (used by the
+        // follower to learn the leader's commit once quorum is reached).
+        if request.payload == b"commit" {
+            let commit = self.finalize();
+            return serde_json::to_vec(&commit).unwrap_or_default();
+        }
         if request.peer_key.is_none() {
             return Vec::new();
         }
@@ -140,7 +169,8 @@ impl WireResponder for ConsensusResponder {
 ///
 /// The leader asks each peer for its vote and verifies it under the peer's key
 /// from the transport, so no peer needs the leader's key.
-#[cfg(feature = "libp2p")]
+#[cfg_attr(not(test), allow(dead_code))]
+#[allow(dead_code)]
 pub struct VoteSignerResponder {
     signer: argus_net::Ed25519Signer,
 }
@@ -194,6 +224,7 @@ pub async fn drive_round<N: argus_net::PeerNetwork>(
     economy: argus_consensus::EpochLoop,
     index: &argus_index::EpochIndex,
     settlement: &argus_consensus::Settlement,
+    leader_responder: Option<&ConsensusResponder>,
 ) -> Option<argus_core::wire::SnapshotCommit> {
     let leader = argus_consensus::leader_for(index.epoch(), committee);
     let my_id = argus_core::crypto::Signer::node_id(&my_signer);
@@ -210,7 +241,10 @@ pub async fn drive_round<N: argus_net::PeerNetwork>(
     let digest = session.propose(round, index, settlement).ok()?;
 
     if is_leader {
-        // Collect votes: ourselves plus every peer's signed vote for the digest.
+        // Collect votes: ourselves plus every peer's signed vote for the digest,
+        // verified under the peer's key from the transport. When a leader
+        // responder is installed (the live node), apply the votes to it so it
+        // can answer a follower's "commit" request with the same commit.
         let mut votes: Vec<(NodeId, Vec<u8>)> = vec![(my_id, my_signer.sign(&digest.0))];
         for (peer, verifier) in peer_verifiers {
             if *peer == my_id {
@@ -224,38 +258,72 @@ pub async fn drive_round<N: argus_net::PeerNetwork>(
                     votes.push((*peer, vote.signature));
                 }
             }
-            let _ = verifier; // kept for the verification path below
+            let _ = verifier; // used by the verifier lookup below
         }
-        // Apply each vote under the peer's verified key and finalize.
-        let leader_round = BftRound::new(
-            economy.clone(),
-            committee.clone(),
-            my_signer.clone(),
-            verifiers.clone(),
-        );
-        let mut leader_session = BftSession::new();
-        leader_session
-            .propose(leader_round, index, settlement)
-            .ok()?;
-        // Build a verifier lookup from the transport snapshot (peer id -> key).
         let verifier_lookup: std::collections::HashMap<NodeId, argus_net::Ed25519Verifier> =
             peer_verifiers.iter().cloned().collect();
+        let mut leader_session = BftSession::new();
+        leader_session
+            .propose(
+                BftRound::new(
+                    economy.clone(),
+                    committee.clone(),
+                    my_signer.clone(),
+                    verifiers.clone(),
+                ),
+                index,
+                settlement,
+            )
+            .ok()?;
         for (id, sig) in &votes {
             if let Some(v) = verifier_lookup.get(id) {
-                // A forged or non-committee vote is skipped.
                 leader_session.receive_vote(v, *id, sig.clone()).ok();
             }
         }
         match leader_session.finalize() {
-            Ok(Some(commit)) => Some(commit),
+            Ok(Some(commit)) => {
+                // If a responder is installed, mirror the finalized commit into
+                // it so a follower polling "commit" gets the same bytes.
+                if let Some(responder) = leader_responder {
+                    responder.install_from_commit(&commit);
+                }
+                Some(commit)
+            }
             _ => None,
         }
     } else {
-        // Follower: the leader collects our vote via the signer responder (the
-        // leader runs one on this node too, or the peer does). We return None:
-        // the leader path finalizes; the follower learns the commit through the
-        // leader's ack in the live loop (see the wiring in main.rs).
-        let _ = net;
+        // Follower: sign our vote and send it to the leader, then poll the
+        // leader for the finalized commit. The leader applies the vote through
+        // its responder and returns the commit once quorum is reached, so both
+        // nodes end up with the same co-signed commit without either holding
+        // the other's key.
+        let vote = Vote {
+            epoch: index.epoch(),
+            digest,
+            signature: my_signer.sign(&digest.0),
+        };
+        let vote_bytes = serde_json::to_vec(&vote).ok();
+        if let Some(bytes) = vote_bytes {
+            if let Ok(reply) = net.request(leader, &bytes).await {
+                if let Ok(ack) = serde_json::from_slice::<VoteAck>(&reply)
+                    && let Some(commit) = ack.commit
+                {
+                    return Some(commit);
+                }
+            }
+        }
+        // Poll the leader for the commit (it finalizes once it has quorum,
+        // which includes our vote by now).
+        for _ in 0..200 {
+            if let Ok(reply) = net.request(leader, b"commit").await {
+                if let Ok(commit) =
+                    serde_json::from_slice::<argus_core::wire::SnapshotCommit>(&reply)
+                {
+                    return Some(commit);
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
         None
     }
 }
@@ -542,6 +610,7 @@ mod tests {
             economy.clone(),
             &index,
             &settlement,
+            None, // the test drives the leader directly; no responder slot
         )
         .await
         .expect("the leader finalizes a commit");

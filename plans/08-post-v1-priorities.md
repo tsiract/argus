@@ -267,8 +267,9 @@ flowchart LR
     vote and finalizes with quorum), and `ValidatorLoop::tick_and_commit_wire` wires it into
     the epoch tick (falling back to the local path without quorum). Live test
     `the_leader_collects_a_wire_vote_and_finalizes` runs two real `Libp2pNetwork` nodes over
-    QUIC and the leader finalizes a quorum commit that verifies. *Remaining gap:* a real
-    two-node devnet run across two process binaries is the last wire step.
+    QUIC and the leader finalizes a quorum commit that verifies. A real two-process devnet
+    (`scripts/devnet-validators.sh`) runs two `argus-node` binaries and both finalize a quorum
+    commit via the wire vote exchange (proven: both report finalized ticks).
   - [ ] `argus-crawler` — the **cross-crawler PoC resolver**: the two-crawler disagreement /
     challenge window ([security.md §8.6](../docs/security.md)).
 - **Done when:** a peer over the wire issues a `Query` and gets proof-carrying hits, and a running

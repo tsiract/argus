@@ -123,3 +123,6 @@ logs: ## Tail compose logs
 
 devnet: ## Run the two-node QUIC devnet (asserts a snapshot-commit exchange)
 	./scripts/devnet.sh
+
+devnet-validators: ## Run two validator processes; asserts both finalize a quorum commit (vote exchange)
+	./scripts/devnet-validators.sh

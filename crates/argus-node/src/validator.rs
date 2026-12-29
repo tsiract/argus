@@ -316,12 +316,28 @@ impl ValidatorLoop {
                 members.push((argus_core::crypto::Signer::node_id(&proposer), proposer));
             }
         }
-        // Only adopt a committee when the loop holds keys for every member and
-        // they can reach a quorum; otherwise stay a single proposer.
-        let committee = if members.len() >= 2 {
-            let validators: Vec<argus_consensus::Validator> = members
+        // The committee is the full peer set (held keys + handshaked peer keys).
+        // A node does not need to hold a peer's key to finalize: the vote
+        // exchange collects each peer's signed vote over the wire and verifies
+        // it under the peer's key (see `tick_and_commit_wire`). The local
+        // co-signers stay the held keys only, so the local path still cannot
+        // sign for a peer it does not hold.
+        let peer_ids: Vec<argus_core::ids::NodeId> = peers
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| !members.iter().any(|(mid, _)| mid == id))
+            .collect();
+        // Only adopt a committee when there is more than one member and they can
+        // reach a quorum; otherwise stay a single proposer.
+        let mut committee_members: Vec<argus_core::ids::NodeId> =
+            members.iter().map(|(id, _)| *id).collect();
+        committee_members.extend(peer_ids.iter().copied());
+        committee_members.sort();
+        committee_members.dedup();
+        let committee = if committee_members.len() >= 2 {
+            let validators: Vec<argus_consensus::Validator> = committee_members
                 .iter()
-                .map(|(id, _)| argus_consensus::Validator { id: *id, stake: 1 })
+                .map(|id| argus_consensus::Validator { id: *id, stake: 1 })
                 .collect();
             Some(argus_consensus::Committee::new(
                 validators,
@@ -330,7 +346,6 @@ impl ValidatorLoop {
         } else {
             None
         };
-        let _ = peers;
         let new_fingerprint: u64 = members
             .iter()
             .map(|(id, _)| *id.0.0.first().unwrap_or(&0) as u64)
@@ -342,10 +357,25 @@ impl ValidatorLoop {
         }
         let (verifiers, co_signers) = match committee.as_ref() {
             Some(_) => {
-                let verifiers: Vec<argus_net::Ed25519Verifier> =
-                    members.iter().map(|(_, s)| s.verifying_key()).collect();
+                // Local co-signers are the held keys only; the committee also
+                // contains peer ids, whose verifiers come from the snapshot in
+                // `tick_and_commit_wire` (this loop does not hold their keys).
                 let co_signers: Vec<argus_net::Ed25519Signer> =
                     members.into_iter().map(|(_, s)| s).collect();
+                let mut verifiers: Vec<argus_net::Ed25519Verifier> =
+                    co_signers.iter().map(|s| s.verifying_key()).collect();
+                let mut covered: Vec<argus_core::ids::NodeId> = co_signers
+                    .iter()
+                    .map(|s| argus_core::crypto::Signer::node_id(s))
+                    .collect();
+                // Add each peer's verifier from the snapshot so the local round
+                // can verify it (it still cannot sign for the peer).
+                for (id, verifier) in &peers {
+                    if committee_members.contains(id) && !covered.contains(id) {
+                        verifiers.push(*verifier);
+                        covered.push(*id);
+                    }
+                }
                 (verifiers, co_signers)
             }
             None => (Vec::new(), Vec::new()),
@@ -464,6 +494,34 @@ impl ValidatorLoop {
             1,
         );
 
+        // Pick this node's role for the epoch and install the matching responder
+        // so peers can reach it over the wire:
+        // - the leader runs a ConsensusResponder holding its session (it answers a
+        //   follower's "commit" request with the finalized commit);
+        // - a follower runs a VoteSignerResponder (it answers the leader's vote
+        //   request with its own signed vote).
+        let epoch_leader = argus_consensus::leader_for(index.epoch(), &committee);
+        let my_id = argus_core::crypto::Signer::node_id(&proposer);
+        let leader_responder = if my_id == epoch_leader {
+            // One shared responder: the network holds it as `Arc<dyn
+            // WireResponder>` and `drive_round` borrows it to mirror the commit.
+            let responder: std::sync::Arc<crate::consensus_serve::ConsensusResponder> =
+                std::sync::Arc::new(crate::consensus_serve::ConsensusResponder::new());
+            // The network holds it as a trait object; drive_round borrows the
+            // concrete responder to mirror the finalized commit.
+            let as_trait: std::sync::Arc<dyn argus_net::WireResponder> = responder.clone();
+            network.set_responder(as_trait).await.ok();
+            Some(responder)
+        } else {
+            let signer_responder =
+                crate::consensus_serve::VoteSignerResponder::new(proposer.clone());
+            network
+                .set_responder(std::sync::Arc::new(signer_responder))
+                .await
+                .ok();
+            None
+        };
+
         // The peer verifiers: our own key plus every peer's handshake key that
         // is a committee member. The wire exchange needs each voter's verifier
         // to check its vote, so take them from the transport snapshot.
@@ -494,6 +552,12 @@ impl ValidatorLoop {
             })
             .collect();
 
+        tracing::info!(
+            epoch = index.epoch().0,
+            committee = committee.validators.len(),
+            peers = network.peers().len(),
+            "wire vote exchange starting"
+        );
         let commit = crate::consensus_serve::drive_round(
             network,
             &peer_verifiers,
@@ -503,8 +567,14 @@ impl ValidatorLoop {
             self.economy.clone(),
             &index,
             &settlement,
+            leader_responder.as_deref(),
         )
         .await;
+        tracing::info!(
+            epoch = index.epoch().0,
+            finalized = commit.is_some(),
+            "wire vote exchange finished"
+        );
 
         match commit {
             Some(commit) => {

@@ -172,6 +172,19 @@ struct Cli {
     /// The page content for `--submit-url`.
     #[arg(long, env = "ARGUS_SUBMIT_CONTENT")]
     submit_content: Option<String>,
+
+    /// Validator mode: a shard commitment to challenge, as
+    /// `hoster_node_id:shard:root_hex:leaves:bytes` (repeatable). The validator
+    /// sweeps these each epoch and slashes a hoster whose PoSt fails. This is
+    /// the live wiring that was a `TODO(host)` — without it the node settles
+    /// clean with no placements.
+    #[arg(long, env = "ARGUS_COMMITMENT")]
+    commitment: Vec<String>,
+
+    /// Print this node's full 64-hex node id and exit. Used by devnet scripts
+    /// to learn a peer's id for a `--commitment`.
+    #[arg(long, env = "ARGUS_PRINT_NODE_ID")]
+    print_node_id: bool,
 }
 
 /// Optional subcommands. Absent → run one node from the flags above.
@@ -216,6 +229,28 @@ fn main() -> Result<()> {
     }
 
     let config = build_config(&cli)?;
+    #[cfg(feature = "libp2p")]
+    if cli.print_node_id {
+        // Print the full 64-hex node id this identity will use, then exit.
+        let seed = resolve_identity_seed(&cli, &config.key_path)?;
+        let signer = argus_net::Ed25519Signer::from_seed(&seed);
+        use argus_core::crypto::Signer;
+        println!(
+            "{}",
+            signer
+                .node_id()
+                .0
+                .0
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
+        return Ok(());
+    }
+    #[cfg(not(feature = "libp2p"))]
+    if cli.print_node_id {
+        bail!("--print-node-id needs a build with --features libp2p");
+    }
     // Size the runtime from the instance's own `resources.cpu_threads`, so the
     // CPU cap is real rather than a logged intention.
     let runtime = build_runtime(&config.resources)?;
@@ -679,12 +714,15 @@ async fn boot_network(cli: &Cli, config: &NodeConfig) -> Result<()> {
     // The validator loop is built once the transport has handshaked with peers,
     // so its committee can be built from real peer keys. With too few peers to
     // reach a quorum it runs as a single proposer (unsigned) until the mesh forms.
+    // The shard commitments to sweep (from --commitment). Empty means the node
+    // settles clean with no placements, as before.
+    let commitments = parse_commitments(&cli.commitment)?;
     let validator = config.roles.contains(&Role::Validator).then(|| async {
         let proposer_seed = identity_seed;
         let proposer = argus_net::Ed25519Signer::from_seed(&proposer_seed);
         validator::ValidatorLoop::with_peer_committee(
             EpochLoop::new(Epoch::GENESIS, config.phase, Rates::v1()),
-            Vec::new(),
+            commitments.clone(),
             &net,
             proposer,
             // This node holds its own key; peers' keys are not held locally, so
@@ -705,7 +743,7 @@ async fn boot_network(cli: &Cli, config: &NodeConfig) -> Result<()> {
                 );
                 Some(validator::ValidatorLoop::new(
                     EpochLoop::new(Epoch::GENESIS, config.phase, Rates::v1()),
-                    Vec::new(),
+                    commitments.clone(),
                 ))
             }
         },
@@ -861,6 +899,47 @@ fn resolve_identity_seed(cli: &Cli, key_path: &Path) -> Result<[u8; 32]> {
 /// built-in defaults → the `--config` file (TOML or JSON, partial allowed) →
 /// explicit CLI flags / `ARGUS_*` environment variables. Each layer overrides
 /// only the fields it actually sets, so a small file plus a single flag works.
+/// Parse `--commitment hoster:shard:root_hex:leaves:bytes` into a
+/// `ShardCommitment`. The hoster id is a 64-hex-char node id; the root is a
+/// 64-hex-char hash. Returns an error on a malformed entry.
+#[cfg(feature = "libp2p")]
+fn parse_commitments(specs: &[String]) -> Result<Vec<argus_storage::ShardCommitment>> {
+    use argus_core::crypto::Hash;
+    use argus_core::ids::{NodeId, ShardId};
+    specs
+        .iter()
+        .map(|spec| {
+            let parts: Vec<&str> = spec.split(':').collect();
+            anyhow::ensure!(
+                parts.len() == 5,
+                "commitment want hoster:shard:root_hex:leaves:bytes, got {spec}"
+            );
+            let hoster = NodeId(
+                Hash::from_hex(parts[0]).map_err(|_| anyhow::anyhow!("bad hoster id {spec}"))?,
+            );
+            let shard = ShardId(
+                parts[1]
+                    .parse()
+                    .map_err(|_| anyhow::anyhow!("bad shard {spec}"))?,
+            );
+            let root = Hash::from_hex(parts[2]).map_err(|_| anyhow::anyhow!("bad root {spec}"))?;
+            let leaves: u64 = parts[3]
+                .parse()
+                .map_err(|_| anyhow::anyhow!("bad leaves {spec}"))?;
+            let bytes: u64 = parts[4]
+                .parse()
+                .map_err(|_| anyhow::anyhow!("bad bytes {spec}"))?;
+            Ok(argus_storage::ShardCommitment {
+                hoster,
+                shard,
+                root,
+                leaves,
+                bytes,
+            })
+        })
+        .collect()
+}
+
 fn build_config(cli: &Cli) -> Result<NodeConfig> {
     let mut config = match &cli.config {
         Some(path) => load_config(path)?,

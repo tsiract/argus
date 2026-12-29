@@ -299,9 +299,13 @@ flowchart LR
     **Shipped (slice 15):** the live PoSt slash — a validator plus two real hosters (one good,
     one bad) over QUIC; the validator credits the good hoster and slashes the bad one's whole
     stake when its openings fail the commitment root.
-    `live_poist_sweep_proves_one_hoster_and_slashes_the_other` passes (3/3). The remaining P8
-    gap is wiring live placements/commitments into a running validator (a `TODO(host)` today),
-    which would let a two-binary devnet slash run outside a test harness.
+    `live_poist_sweep_proves_one_hoster_and_slashes_the_other` passes (3/3).
+    **Shipped (slice 16):** live placements/commitments wired into a validator — the former
+    `TODO(host)`. A `--commitment hoster:shard:root_hex:leaves:bytes` flag loads commitments into
+    a running validator (it sweeps and slashes each epoch), `--print-node-id` prints a node id for
+    a devnet script, and `tick_with_seed` logs proven/slashed hosters. `scripts/devnet-slash.sh`
+    (+ `make devnet-slash`) runs a hoster and a validator as two real binaries and asserts the
+    validator slashes the hoster over QUIC; it passes. The P8 done-when is now reached.
 - **Done when:** a peer over the wire issues a `Query` and gets proof-carrying hits, and a running
   node detects a PoSt fault and settles a slash — with the commit signatures cryptographically
   checked.

@@ -609,6 +609,26 @@ impl ValidatorLoop {
             .map(|fault| Fault::post_failed(fault.hoster, fault.shard))
             .collect();
         let settlement = self.economy.settle(&faults)?;
+        // Report the sweep: who was proven and who was slashed, so an operator
+        // (and a devnet script) can see the PoSt outcome, not just the epoch
+        // advancing.
+        for (hoster, meter) in &outcome.proven {
+            tracing::info!(
+                epoch = epoch.0,
+                hoster = %hoster,
+                ?meter,
+                "PoSt proven"
+            );
+        }
+        for fault in &outcome.faults {
+            tracing::warn!(
+                epoch = epoch.0,
+                hoster = %fault.hoster,
+                shard = ?fault.shard,
+                reason = %fault.reason,
+                "PoSt failed; the hoster is slashed"
+            );
+        }
         self.economy.advance(Epoch(epoch.0 + 1));
         Ok(settlement)
     }

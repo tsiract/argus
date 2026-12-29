@@ -129,3 +129,6 @@ devnet-validators: ## Run two validator processes; asserts both finalize a quoru
 
 devnet-query: ## Run a server + requester; asserts a verified query and challenge over QUIC
 	./scripts/devnet-query.sh
+
+devnet-slash: ## Run a hoster + validator; asserts the validator slashes the hoster over QUIC
+	./scripts/devnet-slash.sh

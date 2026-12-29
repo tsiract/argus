@@ -142,11 +142,21 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
   `live_poist_sweep_proves_one_hoster_and_slashes_the_other` passes (3/3 runs). This proves the
   PoSt fault -> slash path end to end with real processes and real QUIC. The in-process
   `a_failed_post_sweep_is_detected_and_slashed` still passes.
+- Slice 16 (this run): **live placements/commitments wired into a validator** — the former
+  `TODO(host)`. A new `--commitment hoster:shard:root_hex:leaves:bytes` flag (repeatable) loads
+  shard commitments into a running validator's `ValidatorLoop`, so it sweeps them each epoch and
+  slashes a hoster whose PoSt fails. A new `--print-node-id` prints a node's full 64-hex id (so a
+  devnet script can pass it as a commitment hoster). `tick_with_seed` now logs each proven and
+  each slashed hoster (was silent). Shipped `scripts/devnet-slash.sh` (+ `make devnet-slash`):
+  a hoster node (`--hold-shard 0`) and a validator node (`--commitment <hoster_id>:0:<wrong root>:256:4096`)
+  over QUIC; the validator logs `PoSt failed; the hoster is slashed hoster=<id>` and the script
+  asserts it, exiting non-zero otherwise. It passes. The in-process live PoSt slash test and the
+  full workspace/libp2p suites stay green.
 - State: idle
-- Next action: **post-v1 P8** — the done-when is essentially reached (live query/challenge and
-  live PoSt slash proven with real QUIC). The remaining gap is wiring live placements/commitments
-  into a running validator node (currently a `TODO(host)` — the validator settles clean with no
-  placements), which is what would let a two-binary devnet slash run without a test harness. Per
+- Next action: **post-v1 P8** — the done-when is reached: a peer gets proof-carrying hits over
+  the wire (slice 13/14) and a running node detects a PoSt fault and settles a slash with the
+  commitments wired (slice 15/16), all proven with real QUIC. The remaining open item is the
+  P8 backstop/audit sign-off (out-of-band) and any post-v1 priorities beyond P8. Per
   [08-post-v1-priorities.md](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps).
   The query-role API at `api_bind` (slice 6), epoch seed generation (slice 7), the BFT round
   (slice 8), peer-key committee wiring (slice 9), the signed vote exchange (slice 10), and

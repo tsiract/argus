@@ -194,7 +194,15 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
   reputation most-authoritative-first. A test shows a cheap Sybil that has *higher raw* graph
   trust than an honest page sinking below it after damping — the ranking-path ordering the
   §6 damping is meant to produce. `make lint`, the workspace suite, and the devnets stay green.
-- Slice 23 (this run): **DHT store caps shipped.** The Kademlia `MemoryStore` is built with
+- Slice 24 (this run): **shared crawl frontier shipped.** `SharedFrontier` in
+  `argus-crawler` dedups by URL hash and enforces a per-host minimum interval, shared
+  across crawler tasks (behind a `Mutex`/`Arc`). `two_crawlers_sharing_a_frontier_never_double_fetch_or_hammer_a_host`
+  runs two crawlers over 25 URLs and proves every URL is fetched once and same-host
+  fetches are spaced by the delay. The sequential API crawl keeps its own polite
+  `Frontier` (it does not need cross-crawler sharing; wiring a shared frontier into a
+  single-owner loop would stall it). Routing-table diversity and the cross-process
+  (networked) frontier remain open — this is the in-process, shared-backing step.
+- Slice 23: **DHT store caps shipped.** The Kademlia `MemoryStore` is built with
   explicit caps (`dht_store_config` / `KAD_MAX_RECORDS` 4096, `KAD_MAX_PROVIDERS_PER_KEY` 64,
   `KAD_MAX_PROVIDED_KEYS` 4096) instead of silent defaults, and
   `the_dht_store_caps_are_enforced` proves the bounds (a 3rd record refused; a 3rd provider

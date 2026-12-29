@@ -629,4 +629,172 @@ mod tests {
             .verify_commit(&commit, &verifier_refs)
             .expect("the live co-signed commit verifies");
     }
+
+    /// Live two-process crawler exchange: a crawler process (node a) sends a
+    /// signed `CrawledDoc` to a serving node (node b) over QUIC; b admits it
+    /// into its index; then b re-fetches the URL from a local HTTP server and
+    /// records a as faulty when a second, lying document for the same URL is
+    /// admitted. This exercises the wire submit path, the verifier, and the real
+    /// re-fetch resolver together.
+    #[cfg(feature = "libp2p")]
+    #[test]
+    fn two_nodes_exchange_a_crawl_and_resolve_a_lie() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::thread;
+        use std::time::Duration;
+
+        use crate::serving::DaemonResponder;
+        use argus_crawler::sign_doc;
+        use argus_net::{Ed25519Signer, Libp2pConfig, Libp2pNetwork};
+
+        // A local HTTP server that serves the honest page.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let honest_body: &[u8] = b"<p>the true page</p>";
+        let server = thread::spawn(move || {
+            for _ in 0..8 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 512];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    honest_body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.write_all(honest_body);
+                let _ = stream.flush();
+            }
+        });
+
+        let url = format!("http://{addr}/page");
+        let honest_raw = b"<p>the true page</p>";
+        let lie_raw = b"<p>a censored version</p>";
+
+        // Two crawlers: an honest one (0x11) and a liar (0x44), each its own
+        // network identity. The server is node b (0x22).
+        let crawler = Ed25519Signer::from_seed(&[0x11u8; 32]);
+        let liar = Ed25519Signer::from_seed(&[0x44u8; 32]);
+
+        // The responder is created inside the runtime and handed back through
+        // this slot so the assertions (which need a blocking re-fetch) run
+        // outside it.
+        let responder_slot: Arc<std::sync::Mutex<Option<Arc<DaemonResponder>>>> =
+            Arc::new(std::sync::Mutex::new(None));
+
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        runtime.block_on(async {
+            // Node b: the server with a DaemonResponder.
+            let net_b = Libp2pNetwork::new(Libp2pConfig {
+                network_id: GenesisSpec::local("crawl-net").network_id,
+                identity_seed: [0x22u8; 32],
+                listen: vec!["/ip4/127.0.0.1/udp/0/quic-v1".to_owned()],
+                max_peers_per_subnet: 8,
+            })
+            .await
+            .expect("net b");
+            let responder = Arc::new(DaemonResponder::new(net_b.node_id()));
+            net_b
+                .set_responder(responder.clone())
+                .await
+                .expect("install responder on b");
+            *responder_slot.lock().expect("slot") = Some(responder.clone());
+
+            let b_addr = {
+                let mut bound = None;
+                for _ in 0..200 {
+                    if let Some(a) = net_b.listen_addresses().first().cloned() {
+                        bound = Some(a);
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                bound.expect("b listens")
+            };
+
+            // Node a: the honest crawler. Node c: the liar.
+            let net_a = Libp2pNetwork::new(Libp2pConfig {
+                network_id: GenesisSpec::local("crawl-net").network_id,
+                identity_seed: [0x11u8; 32],
+                listen: vec!["/ip4/127.0.0.1/udp/0/quic-v1".to_owned()],
+                max_peers_per_subnet: 8,
+            })
+            .await
+            .expect("net a");
+            let net_c = Libp2pNetwork::new(Libp2pConfig {
+                network_id: GenesisSpec::local("crawl-net").network_id,
+                identity_seed: [0x44u8; 32],
+                listen: vec!["/ip4/127.0.0.1/udp/0/quic-v1".to_owned()],
+                max_peers_per_subnet: 8,
+            })
+            .await
+            .expect("net c");
+
+            for (net, who) in [(&net_a, "the honest crawler"), (&net_c, "the liar")] {
+                net.bootstrap(&b_addr).await.expect("bootstrap");
+                let mut connected = false;
+                for _ in 0..200 {
+                    if net.peers().contains(&net_b.node_id()) {
+                        connected = true;
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                assert!(connected, "{who} never reached the server");
+            }
+
+            // The honest crawler sends the true page; the server admits it.
+            let honest_doc = sign_doc(honest_raw, &url, 100, Vec::new(), &crawler);
+            let honest_payload = serde_json::to_vec(&honest_doc).expect("serialize honest");
+            net_a
+                .request(net_b.node_id(), &honest_payload)
+                .await
+                .expect("send honest doc over QUIC");
+            assert_eq!(
+                responder.index_len(),
+                1,
+                "the server admits the honest doc over the wire"
+            );
+
+            // The liar sends a different page for the same URL. The server
+            // admits it too, so two different crawlers disagree on one URL.
+            let lie_doc = sign_doc(lie_raw, &url, 101, Vec::new(), &liar);
+            let lie_payload = serde_json::to_vec(&lie_doc).expect("serialize lie");
+            net_c
+                .request(net_b.node_id(), &lie_payload)
+                .await
+                .expect("send lie doc over QUIC");
+            assert_eq!(
+                responder.index_len(),
+                2,
+                "the server admits the lie too, creating a disagreement"
+            );
+        });
+
+        // Resolve outside the runtime: the resolver does a blocking re-fetch.
+        let responder = responder_slot
+            .lock()
+            .expect("slot")
+            .take()
+            .expect("responder set");
+        let proven = responder.resolve_pending(200, 60);
+        assert_eq!(proven, 1, "the live re-fetch proves the lie faulty");
+        assert_eq!(
+            responder.faulty_crawlers(),
+            vec![<Ed25519Signer as Signer>::node_id(&liar)],
+            "the liar crawler is recorded faulty for the epoch slash"
+        );
+
+        // The server thread exits after answering its few requests; no join, so
+        // it cannot block this test or drop a runtime from inside it.
+    }
 }

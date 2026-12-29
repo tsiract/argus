@@ -101,12 +101,24 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
   (a real local HTTP fetch proves the lie faulty — all pass). The resolver is wired into the
   ingest path (`Indexer::resolve_conflicts` records provable faults) and the node tick calls
   `DaemonResponder::resolve_pending` on a 30s cadence with a real `reqwest` re-fetch, recording
-  faulty crawlers for the epoch's slash. *Remaining gap:* none for the resolver itself; the
-  live two-process crawler exchange with a real re-fetch is the next slice.
+  faulty crawlers for the epoch's slash.
+- Slice 12 (this run): a **live two-process crawler exchange**. Two real `argus-node`
+  crawler processes (honest and a liar) and a serving node are wired as three real
+  `Libp2pNetwork`s over QUIC. The honest crawler sends a signed `CrawledDoc` for a URL; the
+  server admits it. The liar sends a different page for the same URL; the server admits it too,
+  so two different crawlers disagree on one URL. The server's `DaemonResponder::resolve_pending`
+  then re-fetches the URL from a real local HTTP server (a real `reqwest` fetch) and records
+  the liar as faulty — provable before any epoch, ready for the slash. Test:
+  `two_nodes_exchange_a_crawl_and_resolve_a_lie` passes (34 node libp2p tests, all green).
+  The key details the test pins: the crawler's signing key must equal its network identity so
+  the transport-verified sender key matches the doc's `crawler` field (otherwise the doc is
+  refused), and the honest and lying docs must come from two *different* crawlers — the
+  resolver only faults a specific crawler when the two sides differ.
 - State: idle
-- Next action: **post-v1 P8** — wire the cross-crawler resolver into a live two-crawler
-  exchange (a real re-fetch and the slash path) — per
-  [08-post-v1-priorities.md](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps).
+- Next action: **post-v1 P8** — the remaining open protocol gap: the `Query` half (answer an
+  inbound `Query` from the index with proof-carrying hits) and the `Challenge` half (answer an
+  inbound `Challenge` for a held shard with leaf values and Merkle proofs) over the live wire.
+  Per [08-post-v1-priorities.md](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps).
   The query-role API at `api_bind` (slice 6), epoch seed generation (slice 7), the BFT round
   (slice 8), peer-key committee wiring (slice 9), the signed vote exchange (slice 10), and
   the cross-crawler PoC resolver (slice 11) shipped. The in-repo v1 arc is done (`72 / 72`);

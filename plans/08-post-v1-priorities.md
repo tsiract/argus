@@ -280,8 +280,12 @@ flowchart LR
     unresolved after the window, and a live local-HTTP re-fetch that proves a lie faulty
     (`a_live_refetch_proves_the_lie_faulty`). It is wired into the ingest path
     (`Indexer::resolve_conflicts`) and the node tick (`DaemonResponder::resolve_pending`, a real
-    `reqwest` re-fetch, faulty crawlers recorded for the epoch slash). The remaining slice is
-    the live two-process crawler exchange.
+    `reqwest` re-fetch, faulty crawlers recorded for the epoch slash). **Shipped (slice 12):**
+    a live two-process crawler exchange — an honest crawler and a liar each send a signed
+    `CrawledDoc` to a serving node over real QUIC; the server admits both, and its
+    `DaemonResponder::resolve_pending` re-fetches the URL from a real HTTP server and records
+    the liar as faulty. `two_nodes_exchange_a_crawl_and_resolve_a_lie` passes. The next slice
+    is the open `Query` and `Challenge` wire halves.
 - **Done when:** a peer over the wire issues a `Query` and gets proof-carrying hits, and a running
   node detects a PoSt fault and settles a slash — with the commit signatures cryptographically
   checked.

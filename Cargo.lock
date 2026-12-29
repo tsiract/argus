@@ -204,6 +204,7 @@ dependencies = [
  "argus-storage",
  "axum",
  "clap",
+ "getrandom 0.2.17",
  "hex",
  "serde",
  "serde_json",

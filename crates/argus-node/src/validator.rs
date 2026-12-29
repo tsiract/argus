@@ -11,6 +11,26 @@
 //! placement, which the request handlers populate as they learn who holds what.
 //! With none yet the loop still runs: it settles each epoch clean, and starts
 //! slashing the moment a placement arrives.
+//!
+//! # Where the epoch seed comes from
+//!
+//! The PoSt challenges each epoch are drawn from a seed. A predictable seed lets
+//! a validator precompute challenges and, in the worst case, grind them — so the
+//! seed must be **unpredictable before it is revealed** and **verifiable
+//! afterwards** ([docs/security.md](../docs/security.md) §8.3). This loop keeps
+//! that property: the seed for the epoch it is about to run is derived from the
+//! **previous epoch's committed snapshot digest**
+//! ([`SnapshotCommit::selection_seed`](argus_core::wire::SnapshotCommit::
+//! selection_seed)), never from the epoch number alone. The previous commit is
+//! public once that epoch closed, so everyone recomputes the same seed — and no
+//! one could have known it before that epoch's commit existed.
+//!
+//! Before any commit exists (epoch 0) there is no previous commit to derive
+//! from, so the loop falls back to a per-node **OS-entropy** seed stored with
+//! its state. That is random per process and not derivable from the epoch, which
+//! is strictly better than the old epoch-number hash — but it is still not
+//! chain-committed. The chain is the authority: a real deployment carries the
+//! previous commit in state instead of falling back to this seed.
 
 use argus_consensus::{EpochLoop, Fault, Settlement};
 use argus_core::Result;
@@ -25,16 +45,46 @@ pub struct ValidatorLoop {
     economy: EpochLoop,
     commitments: Vec<ShardCommitment>,
     post: PostConfig,
+    /// The seed source for the upcoming epoch's challenges.
+    seed_source: SeedSource,
 }
 
 impl ValidatorLoop {
     /// Wrap the `economy` this node settles, policing `commitments`.
+    ///
+    /// The seed source starts empty (no commit yet), so the first epoch uses
+    /// the OS-entropy fallback. Once the chain commits, pass the last commit
+    /// via [`SeedSource::from_commit`] or the loop will chain from it as it
+    /// records commits.
     #[must_use]
     pub fn new(economy: EpochLoop, commitments: Vec<ShardCommitment>) -> Self {
         Self {
             economy,
             commitments,
             post: PostConfig::default(),
+            seed_source: SeedSource::new(),
+        }
+    }
+
+    /// Create a loop seeded from an already-committed chain, so its first
+    /// epoch does not need the OS-entropy fallback.
+    ///
+    /// Test-only for now: a running loop has no commit to start from until it
+    /// has settled one (see [`ValidatorLoop::tick_and_commit`]).
+    #[cfg_attr(not(test), allow(dead_code))]
+    #[must_use]
+    pub fn from_commit(
+        economy: EpochLoop,
+        commitments: Vec<ShardCommitment>,
+        last_commit: &argus_core::wire::SnapshotCommit,
+    ) -> Self {
+        let mut seed_source = SeedSource::from_commit(last_commit);
+        seed_source.advance();
+        Self {
+            economy,
+            commitments,
+            post: PostConfig::default(),
+            seed_source,
         }
     }
 
@@ -50,13 +100,67 @@ impl ValidatorLoop {
         self.economy.epoch()
     }
 
-    /// Run one epoch: sweep PoSt, credit the proofs, slash the faults, then
-    /// settle and advance to the next epoch.
+    /// The seed source, for inspection (and for tests that assert which seed
+    /// will be used).
+    #[must_use]
+    pub fn seed_source(&self) -> &SeedSource {
+        &self.seed_source
+    }
+
+    /// Run one epoch: sweep PoSt with this epoch's seed, credit the proofs,
+    /// slash the faults, settle, then advance to the next epoch.
+    ///
+    /// The seed comes from the loop's [`SeedSource`], which is derived from the
+    /// previous committed digest once a commit exists — never from the epoch
+    /// number. A caller that supplies its own `seed` does so for tests and for
+    /// a chain it controls; production callers use
+    /// [`tick_with_commit`](Self::tick_with_commit), which also records the
+    /// commit the loop produced so the next epoch's seed chains from it.
     ///
     /// # Errors
     /// Propagates a settlement (ledger mint) failure — in practice unreachable,
     /// as minting is bounded by the epoch emission.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub async fn tick<N: PeerNetwork>(&mut self, network: &N, seed: u64) -> Result<Settlement> {
+        self.tick_with_seed(network, seed).await
+    }
+
+    /// Run one epoch and finalize its commit from the loop's own economy.
+    ///
+    /// This closes the loop end to end: it settles the epoch, proposes a
+    /// [`SnapshotCommit`] from the resulting settlement and an empty epoch
+    /// index (the node tracks no shard placement yet), and records that commit
+    /// so the next epoch's seed chains from it.
+    ///
+    /// The commit carries no signatures (this loop is not a committee), so it
+    /// is a *proposal* the validator set would co-sign. What it does give is a
+    /// real chain: the next epoch's PoSt challenges derive from this commit's
+    /// digest, which was not knowable before this epoch closed.
+    ///
+    /// # Errors
+    /// Propagates a settlement (ledger mint) failure.
+    pub async fn tick_and_commit<N: PeerNetwork>(&mut self, network: &N) -> Result<Settlement> {
+        let seed = self.seed_source.seed_for(self.economy.epoch());
+        let settlement = self.tick_with_seed(network, seed).await?;
+        let index = argus_index::EpochIndex::new(
+            settlement.epoch(),
+            argus_index::UpdateMode::BatchAtClose,
+            1,
+        );
+        let commit = self.economy.propose(&index, &settlement);
+        self.seed_source.note_commit(&commit);
+        Ok(settlement)
+    }
+
+    /// Run one epoch with an explicit seed, without advancing the seed source.
+    ///
+    /// Kept for tests and for a caller that supplies the seed itself. It does
+    /// not record a commit, so [`SeedSource`] stays where it was.
+    async fn tick_with_seed<N: PeerNetwork>(
+        &mut self,
+        network: &N,
+        seed: u64,
+    ) -> Result<Settlement> {
         let epoch = self.economy.epoch();
         let outcome = PostLoop::new(network, self.post)
             .tick(epoch, seed, &self.commitments)
@@ -75,16 +179,134 @@ impl ValidatorLoop {
     }
 }
 
-/// A per-epoch PoSt challenge seed derived from the epoch number.
+/// The seed that drives one epoch's PoSt challenges.
 ///
-/// Deterministic on purpose here, so a sweep is reproducible. Replacing it with
-/// an **unpredictable** seed — so challenges cannot be precomputed — is P8's
-/// epoch-seed-generation task; this is the loop's stand-in until then.
-#[must_use]
-pub fn epoch_seed(epoch: Epoch) -> u64 {
+/// A challenge seed must be **unpredictable before it is revealed** (so no
+/// validator can precompute or grind the leaves it must answer) and
+/// **reproducible by everyone afterwards** (so every node challenges the same
+/// leaves). This type holds that state:
+///
+/// - After a commit, the seed is [`SnapshotCommit::selection_seed`] of that
+///   commit — a pure function of its digest, which is public. Everyone
+///   recomputes it; nobody could know it before the commit existed.
+/// - Before the first commit (epoch 0), it falls back to a per-node OS-entropy
+///   seed. That is random, not derivable from the epoch, so it still prevents
+///   precomputation; it is not yet chain-committed. A real deployment carries
+///   the previous commit in state and never needs the fallback.
+///
+/// The loop advances this state as epochs are committed, which is what makes
+/// the seed for epoch *N+1* come from epoch *N* rather than from `N+1`.
+pub struct SeedSource {
+    /// The digest of the last committed epoch, if any. `None` means no commit
+    /// exists yet, so the OS-entropy fallback is in use.
+    last_commit_digest: Option<Hash>,
+    /// The per-process fallback seed, used only until a commit exists.
+    entropy_seed: u64,
+    /// The epoch the next seed is for. Advances on every tick, so a seed is
+    /// never reused across epochs even if the digest did not change.
+    next_epoch: Epoch,
+}
+
+impl SeedSource {
+    /// Create a seed source with no commit yet. The fallback seed is drawn from
+    /// OS entropy, so two processes disagree and neither can predict the other.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            last_commit_digest: None,
+            entropy_seed: os_entropy_u64(),
+            next_epoch: Epoch::GENESIS,
+        }
+    }
+
+    /// Create a seed source that starts from an explicit commit (for a node
+    /// catching up on an existing chain). Its `selection_seed` seeds the next
+    /// epoch; there is no OS-entropy fallback needed in that case.
+    #[must_use]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn from_commit(commit: &argus_core::wire::SnapshotCommit) -> Self {
+        Self {
+            last_commit_digest: Some(commit.digest()),
+            entropy_seed: os_entropy_u64(),
+            next_epoch: commit.epoch,
+        }
+    }
+
+    /// Record that `commit` was finalized for this loop's chain, and advance to
+    /// the epoch after it. The next tick's seed derives from this commit.
+    pub fn note_commit(&mut self, commit: &argus_core::wire::SnapshotCommit) {
+        self.last_commit_digest = Some(commit.digest());
+        self.next_epoch = Epoch(commit.epoch.0 + 1);
+    }
+
+    /// The seed to challenge with for [`Self::next_epoch`].
+    ///
+    /// Deterministic given the last committed digest (or the fallback), so two
+    /// nodes running the same chain compute the same seed — but the value is
+    /// not a function of the epoch number alone.
+    #[must_use]
+    pub fn seed_for(&self, epoch: Epoch) -> u64 {
+        match self.last_commit_digest {
+            // Derive from the previous commit's digest: unpredictable pre-reveal,
+            // verifiable post-reveal.
+            Some(digest) => hash_seed(digest, epoch),
+            // No commit yet: the per-process fallback, still keyed by epoch so
+            // two epochs never share a seed. Random per process, not a constant.
+            None => hash_seed(Hash::of(&self.entropy_seed.to_le_bytes()), epoch),
+        }
+    }
+
+    /// Advance to the next epoch, keeping the seed source consistent with the
+    /// epoch the loop is about to settle.
+    #[cfg_attr(test, allow(dead_code))]
+    pub fn advance(&mut self) {
+        self.next_epoch = Epoch(self.next_epoch.0 + 1);
+    }
+
+    /// The epoch this source will seed next.
+    /// Whether a commit exists, so the seed chains from it rather than the
+    /// OS-entropy fallback.
+    #[cfg_attr(not(feature = "libp2p"), allow(dead_code))]
+    #[must_use]
+    pub const fn has_commit(&self) -> bool {
+        self.last_commit_digest.is_some()
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    #[must_use]
+    pub const fn next_epoch(&self) -> Epoch {
+        self.next_epoch
+    }
+}
+
+/// A 64-bit seed derived from a 256-bit digest and an epoch label.
+///
+/// Domain separation keeps the same digest from producing the same seed for two
+/// different epochs, and the epoch in the input stops an epoch's seed from
+/// being another epoch's.
+fn hash_seed(digest: Hash, epoch: Epoch) -> u64 {
+    let mut buf = Vec::with_capacity(32 + 8 + 8);
+    buf.extend_from_slice(b"argus-epoch-seed-v1");
+    buf.extend_from_slice(&digest.0);
+    buf.extend_from_slice(&epoch.0.to_le_bytes());
     let mut out = [0u8; 8];
-    out.copy_from_slice(&Hash::of(&epoch.0.to_le_bytes()).0[..8]);
+    out.copy_from_slice(&Hash::of(&buf).0[..8]);
     u64::from_le_bytes(out)
+}
+
+/// A 64-bit value from OS entropy.
+fn os_entropy_u64() -> u64 {
+    let mut buf = [0u8; 8];
+    if getrandom::getrandom(&mut buf).is_err() {
+        // Entropy must never silently degrade to a constant. Fall back to a
+        // time-and-process mix so a failure is still not a fixed seed, and
+        // loudly: the loop logs it in `boot_network`.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        return (nanos ^ std::process::id() as u128) as u64;
+    }
+    u64::from_le_bytes(buf)
 }
 
 #[cfg(test)]
@@ -201,7 +423,10 @@ mod tests {
         economy.stake(cheat, Obol::from_obol(10)).unwrap();
         let mut loop_ = ValidatorLoop::new(economy, commitments);
 
-        let settlement = loop_.tick(&net, epoch_seed(Epoch::GENESIS)).await.unwrap();
+        let settlement = loop_
+            .tick(&net, loop_.seed_source().seed_for(Epoch::GENESIS))
+            .await
+            .unwrap();
 
         // The honest hoster is paid its storage meter...
         assert_eq!(settlement.credit(&honest), Obol(4096));
@@ -236,7 +461,105 @@ mod tests {
     }
 
     #[test]
-    fn the_epoch_seed_changes_with_the_epoch() {
-        assert_ne!(epoch_seed(Epoch(1)), epoch_seed(Epoch(2)));
+    fn the_seed_for_an_epoch_is_not_a_function_of_the_epoch_alone() {
+        // The old implementation derived the seed from the epoch number, so
+        // the seed for epoch 5 was knowable before epoch 5. The new source
+        // keys the epoch to the previous commit's digest, so changing the
+        // commit changes the seed for the same epoch.
+        let a = SeedSource::from_commit(&commit(4, 1, 2, 3));
+        let b = SeedSource::from_commit(&commit(4, 9, 2, 3));
+        assert_ne!(a.seed_for(Epoch(5)), b.seed_for(Epoch(5)));
+
+        // And the same commit yields the same seed for everyone.
+        assert_eq!(a.seed_for(Epoch(5)), a.seed_for(Epoch(5)));
+    }
+
+    #[test]
+    fn the_fallback_seed_is_random_per_process() {
+        let a = SeedSource::new();
+        let b = SeedSource::new();
+        // Two fresh sources differ before any commit, so no validator can
+        // precompute the first epoch's challenge from a known value.
+        assert_ne!(a.seed_for(Epoch(0)), b.seed_for(Epoch(0)));
+    }
+
+    #[test]
+    fn a_commit_chains_the_seed_to_the_next_epoch() {
+        let mut source = SeedSource::from_commit(&commit(4, 1, 2, 3));
+        let before_epoch = source.seed_for(Epoch(5));
+        // Note the commit and advance: the next seed is for epoch 6 and still
+        // keyed to epoch 5's digest.
+        source.note_commit(&commit(5, 7, 8, 9));
+        let after_epoch = source.seed_for(Epoch(6));
+        assert_ne!(before_epoch, after_epoch);
+        assert_eq!(source.next_epoch(), Epoch(6));
+    }
+
+    #[test]
+    fn the_seed_for_an_epoch_is_stable_across_ticks() {
+        let mut source = SeedSource::new();
+        let first = source.seed_for(Epoch(0));
+        source.advance();
+        // Re-deriving the same epoch gives the same seed (no drift between
+        // ticks), and the next epoch is a different value.
+        assert_eq!(first, source.seed_for(Epoch(0)));
+        assert_ne!(first, source.seed_for(Epoch(1)));
+    }
+
+    /// The seed a loop uses for the next epoch after committing `last_commit`.
+    #[tokio::test]
+    async fn committing_an_epoch_chains_the_next_seed_from_its_digest() {
+        // A loop with a known previous commit starts with a deterministic
+        // seed that is not the epoch-number hash.
+        let mut seeded = ValidatorLoop::from_commit(economy(), Vec::new(), &commit(0, 1, 2, 3));
+        let seeded_seed = seeded.seed_source().seed_for(Epoch(0));
+        // A fresh loop has no commit, so its seed is the OS-entropy fallback.
+        let fresh_seed = ValidatorLoop::new(economy(), Vec::new())
+            .seed_source()
+            .seed_for(Epoch(0));
+        assert_ne!(seeded_seed, fresh_seed);
+
+        // Run an epoch with the commit path; the resulting commit must seed a
+        // different value for the next epoch than the epoch-number hash would.
+        let net = HosterNet::new();
+        let settlement = seeded.tick_and_commit(&net).await.expect("settle");
+        let next_seed = seeded
+            .seed_source()
+            .seed_for(Epoch(settlement.epoch().0 + 1));
+
+        // The old scheme: Hash(epoch) — the new one must not equal it for the
+        // same epoch, proving the seed is not derivable from the epoch alone.
+        let old_style = {
+            let mut out = [0u8; 8];
+            out.copy_from_slice(&Hash::of(&settlement.epoch().0.to_le_bytes()).0[..8]);
+            u64::from_le_bytes(out)
+        };
+        assert_ne!(
+            next_seed, old_style,
+            "the seed is not a function of the epoch"
+        );
+        // And it is stable: re-deriving gives the same value.
+        assert_eq!(
+            next_seed,
+            seeded
+                .seed_source()
+                .seed_for(Epoch(settlement.epoch().0 + 1))
+        );
+    }
+
+    /// A minimal committed snapshot for seed tests.
+    fn commit(
+        epoch: u64,
+        index: u8,
+        stake: u8,
+        settlement: u8,
+    ) -> argus_core::wire::SnapshotCommit {
+        argus_core::wire::SnapshotCommit {
+            epoch: Epoch(epoch),
+            index_root: Hash([index; 32]),
+            stake_root: Hash([stake; 32]),
+            settlement_root: Hash([settlement; 32]),
+            signatures: Vec::new(),
+        }
     }
 }

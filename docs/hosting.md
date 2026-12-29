@@ -139,8 +139,8 @@ from colliding. On boot each instance logs its effective caps, e.g.
 `validator` role runs the live epoch loop (PoSt sweep → settle), the daemon answers `Query`
 and `Challenge` requests over the wire, and its own HTTP query-role API serves at `api_bind`
 (`/search` returns proof-carrying hits a light client verifies) — but the hoster's placement
-is not yet fed to the validator loop and the epoch seed is deterministic, so every
-multi-machine claim above is designed and unit-proven, not yet run between independent
-operators. The only fully-real, shippable product right now is the self-hosted `argus-api`
+is not yet fed to the validator loop (though the loop now seeds each epoch from the prior
+commit's digest rather than the epoch number), so every multi-machine claim above is designed
+and unit-proven, not yet run between independent operators. The only fully-real, shippable product right now is the self-hosted `argus-api`
 (personal search, no earning). Treat this page as the *plan* for hosting, and
 [security.md](security.md) as the current state.

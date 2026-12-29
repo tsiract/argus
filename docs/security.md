@@ -155,7 +155,7 @@ adjudication is needed.
 | Erasure durability | **Present** — systematic Reed–Solomon `10+4`; rebuilds from any `10` of `14` (tested) |
 | Ranking manipulation resistance | **Partial** — client re-ranks, but trust/quality not yet on the wire |
 | Sybil resistance | **Present** — stake-gated + registration PoW ticket (both shipped & tested) |
-| Byzantine consensus safety | **Prototype** — quorum math **and** commit-signature-byte verification exist; no BFT round protocol, no seed generation |
+| Byzantine consensus safety | **Prototype** — quorum math and commit-signature-byte verification exist; the epoch seed now chains from the prior commit (live loop); no BFT round protocol |
 | Identity authentication | **Present** — Ed25519 identities; handshake, PoC admission, and commit co-signatures all verify the bytes; only `Receipt.signature` is not yet checked |
 | Fault enforcement (slashing) | **Present** — `EpochLoop::settle` seizes the whole stake of provably faulty nodes (tested), and the daemon's `validator` role now runs the live fault-detection loop that calls it each epoch |
 | Transport security | **Present** — the QUIC wire ships (`Libp2pNetwork`) with live discovery, and the daemon answers `CrawledDoc` / `Query` / `Challenge` requests over it |
@@ -167,9 +167,11 @@ storage proofs are real, tested, and reduce cheating to a falsifiable statement 
 *identity*, *consensus*, and *enforcement* layers are now substantially real too: Ed25519
 identities, the signed handshake, the registration PoW ticket, cryptographic commit-signature
 verification, stake slashing, and a running validator loop that detects faults and settles
-slashes all ship and are tested. The frontier has moved to the **network**: epoch seed generation
-and the BFT round protocol are the outstanding consensus pieces (the QUIC transport and the
-daemon's per-request `CrawledDoc` / `Query` / `Challenge` handlers now ship).
+slashes all ship and are tested. Epoch seed generation now ships for the live loop (the seed
+chains from the prior commit's digest). The frontier has moved to the **network**: the BFT
+round protocol and the cross-crawler PoC resolver are the outstanding consensus pieces (the
+QUIC transport and the daemon's per-request `CrawledDoc` / `Query` / `Challenge` handlers,
+plus its HTTP query-role API at `api_bind`, now ship).
 Treat Argus today as a **verifiable-storage research prototype with a real crypto core**, not
 yet a hardened network.
 
@@ -192,8 +194,16 @@ Ordered roughly by security impact:
    epoch, turns failures into faults, and calls `settle` — so a running node detects faults and
    settles a slash. What remains is the hoster's *serving* half (item 5), which lets hosters be
    challenged over the wire.
-3. **Epoch seed generation** — committee/challenge unpredictability needs an unpredictable
-   seed; its origin is not implemented.
+3. **Epoch seed generation** — **closed for the live loop (P8).** The validator loop's
+   [`SeedSource`](../crates/argus-node/src/validator.rs) derives each epoch's PoSt challenge
+   seed from the **previous epoch's committed snapshot digest**
+   (`SnapshotCommit::selection_seed`), so the seed is unpredictable before that commit and
+   verifiable after — not a function of the epoch number. Before the first commit there is no
+   previous digest, so it falls back to a per-node OS-entropy seed that is still epoch-keyed.
+   The fallback is not yet chain-committed; a real deployment carries the previous commit in
+   state and never needs it. Tests: `committing_an_epoch_chains_the_next_seed_from_its_digest`,
+   `the_seed_for_an_epoch_is_not_a_function_of_the_epoch_alone`,
+   `the_fallback_seed_is_random_per_process`.
 4. **Real BFT consensus** — only quorum math; no propose/vote/commit rounds
    ([lib.rs](../crates/argus-consensus/src/lib.rs)).
 5. **libp2p transport's serving half** — **closed for the handlers (P8).** The QUIC wire
@@ -270,8 +280,8 @@ frozen constant is a hard fork by definition.
 | Handshake authentication | a forged, replayed, or cross-network handshake is rejected before any payload is trusted | `argus-net/src/{handshake,signer}.rs` |
 | Snapshot commit co-signatures | a commit that names enough signer IDs but carries forged signature bytes is rejected | `argus-consensus/src/lib.rs` |
 
-**Explicitly out of scope** (specified, not built — see §4 and §8): epoch-seed generation, a
-real BFT round protocol, and the cross-crawler PoC resolver. `Receipt.signature` byte verification
+**Explicitly out of scope** (specified, not built — see §4 and §8): a real BFT round protocol
+and the cross-crawler PoC resolver. (Epoch-seed generation ships for the live loop; see §8.3.) `Receipt.signature` byte verification
 is the one remaining unchecked signature. Findings that reduce to these known gaps are expected;
 the audit's value is in the *shipped* verification core above — now including the signed handshake,
 the registration PoW ticket, cryptographic commit-signature verification, and stake slashing driven

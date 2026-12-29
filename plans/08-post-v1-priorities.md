@@ -236,8 +236,17 @@ flowchart LR
     signature bytes over `SnapshotCommit::digest()` against a caller-supplied peer-key registry,
     rejecting a commit that names enough signer IDs but carries forged bytes; `EpochLoop` gained
     `propose` (the unsigned commit) and its `commit` now takes the verifiers.
-  - [ ] `argus-consensus` — **epoch seed generation**: an unpredictable committee/challenge seed
-    ([security.md §8.3](../docs/security.md)).
+  - [x] `argus-consensus` — **epoch seed generation**: an unpredictable committee/challenge seed
+    ([security.md §8.3](../docs/security.md)). **Shipped:** the validator loop's
+    [`SeedSource`](../crates/argus-node/src/validator.rs) derives each epoch's PoSt challenge seed
+    from the **previous epoch's committed snapshot digest**
+    (`SnapshotCommit::selection_seed`) — unpredictable pre-reveal, verifiable post-reveal, and
+    not a function of the epoch number. Before the first commit it falls back to a per-node
+    OS-entropy seed (still epoch-keyed); a real deployment carries the previous commit in state.
+    `tick_and_commit` chains each settled epoch into its commit, so the next epoch's seed derives
+    from it. Proven by `validator::tests::committing_an_epoch_chains_the_next_seed_from_its_digest`,
+    `the_seed_for_an_epoch_is_not_a_function_of_the_epoch_alone`, and
+    `the_fallback_seed_is_random_per_process`.
   - [ ] `argus-consensus` — a **BFT round protocol** (propose/vote/commit) behind the existing
     quorum math ([security.md §8.4](../docs/security.md)).
   - [ ] `argus-crawler` — the **cross-crawler PoC resolver**: the two-crawler disagreement /

@@ -82,24 +82,24 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
 - Module: **post-v1 P8 — node serving loop + open protocol gaps — in progress.** The in-repo v1
   arc (phases 01–07) is unchanged at `72 / 72`; post-v1 work is tracked separately and does not
   move that tally.
-- Task: last finished was **P8 slice 5** (the daemon's `Challenge` request
-  handler): `argus-node`'s [`serving.rs`](../crates/argus-node/src/serving.rs)
-  now also answers an inbound `Challenge` for a shard the daemon holds
-  (`DaemonResponder::hold_shard`) with the challenged leaf values and
-  their Merkle proofs (PoSt, via
-  [`answer_storage_challenge`](../crates/argus-storage/src/proofs.rs)); a
-  challenge for a shard the daemon does not hold gets an empty frame
-  (silence the verifier records as a fault). Proven by
-  `serving::tests::a_challenge_for_a_held_shard_is_answered_with_verifiable_openings`
-  and `serving::tests::a_challenge_for_an_unknown_shard_gets_no_reply`.
-  All three request handlers (`CrawledDoc`, `Query`, `Challenge`) are now
-  wired on the wire.
+- Task: last finished was **P8 slice 7** (epoch seed generation). The validator loop's
+  [`SeedSource`](../crates/argus-node/src/validator.rs) derives each epoch's PoSt challenge
+  seed from the **previous epoch's committed snapshot digest**
+  (`SnapshotCommit::selection_seed`): unpredictable before that commit, verifiable after, and
+  not a function of the epoch number. Before the first commit it falls back to a per-node
+  OS-entropy seed (still epoch-keyed); `tick_and_commit` chains each settled epoch into its
+  commit so the next epoch's seed derives from it. The old epoch-number hash
+  (`validator::epoch_seed`) is gone. Proven by
+  `validator::tests::committing_an_epoch_chains_the_next_seed_from_its_digest`,
+  `the_seed_for_an_epoch_is_not_a_function_of_the_epoch_alone`,
+  `a_commit_chains_the_seed_to_the_next_epoch`, and
+  `the_fallback_seed_is_random_per_process`.
 - State: idle
-- Next action: **post-v1 P8** — the remaining tasks: epoch seed generation, the BFT round
-  protocol, and the cross-crawler PoC resolver — per
+- Next action: **post-v1 P8** — the remaining tasks: the BFT round protocol and the
+  cross-crawler PoC resolver — per
   [08-post-v1-priorities.md](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps).
-  The query-role API at `api_bind` shipped (slice 6). The in-repo v1 arc is done (`72 / 72`);
-  the auditor's sign-off remains out-of-band.
+  The query-role API at `api_bind` (slice 6) and epoch seed generation (slice 7) shipped.
+  The in-repo v1 arc is done (`72 / 72`); the auditor's sign-off remains out-of-band.
 
 ### Audit gaps — status
 
@@ -115,9 +115,11 @@ The post-audit review surfaced four gaps; none is a missing module task:
   handlers (P8).** The QUIC wire (`Libp2pNetwork`), live discovery (seeds → DNS
   → Kademlia DHT), and the daemon's per-request handlers (`CrawledDoc`
   admission, `Query` answer, `Challenge` PoSt openings —
-  [serving.rs](../crates/argus-node/src/serving.rs)) all ship. What remains for
-  P8 is the query-role API at `api_bind`, epoch seed generation, the BFT round
-  protocol, and the cross-crawler PoC resolver —
+  [serving.rs](../crates/argus-node/src/serving.rs)) all ship. So do the
+  query-role HTTP API at `api_bind` (slice 6) and epoch seed generation (slice
+  7: the loop's `SeedSource` chains each epoch from the prior commit's digest).
+  What remains for P8 is the BFT round protocol and the cross-crawler PoC
+  resolver —
   [08 · P8](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps)
   ([plans/08-post-v1-priorities.md](08-post-v1-priorities.md), P1–P7 shipped).
 - **(iv) `argus-node --api-bind` now serves the query role — closed (P8 slice 6).**

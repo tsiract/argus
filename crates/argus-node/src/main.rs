@@ -660,7 +660,15 @@ async fn boot_network(cli: &Cli, config: &NodeConfig) -> Result<()> {
             _ = epoch_ticker.tick(), if validator.is_some() => {
                 if let Some(loop_) = validator.as_mut() {
                     let epoch = loop_.epoch();
-                    let settled = loop_.tick(&net, validator::epoch_seed(epoch)).await;
+                    // Log the seed source so an operator can see the epoch is
+                    // driven by a chained seed, not the epoch number.
+                    let seed_source = loop_.seed_source();
+                    tracing::debug!(
+                        epoch = epoch.0,
+                        commit_chain = seed_source.has_commit(),
+                        "epoch ticking"
+                    );
+                    let settled = loop_.tick_and_commit(&net).await;
                     match settled {
                         Ok(settlement) => tracing::info!(
                             epoch = epoch.0,

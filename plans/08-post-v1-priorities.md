@@ -205,7 +205,7 @@ flowchart LR
 - **Deliverables:** live request handling in the daemon, and the consensus/crawler gaps that
   make its answers trustworthy.
 - **Tasks:**
-  - [ ] `argus-node` — **Query / Challenge / `CrawledDoc` handlers** (`TODO(host)`): answer a
+  - [x] `argus-node` — **Query / Challenge / `CrawledDoc` handlers**: answer a
     shard query with proof-carrying hits, challenge storage (PoSt), admit a signed `CrawledDoc`.
     **Shipped:** the `CrawledDoc` half ([`serving.rs`](../crates/argus-node/src/serving.rs)) —
     a signed doc is verified with the peer's recovered public key and admitted into the index;

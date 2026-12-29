@@ -152,16 +152,21 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
   over QUIC; the validator logs `PoSt failed; the hoster is slashed hoster=<id>` and the script
   asserts it, exiting non-zero otherwise. It passes. The in-process live PoSt slash test and the
   full workspace/libp2p suites stay green.
+- Slice 17 (this run): **P8 closed and re-verified end to end with real binaries.** Fixed the
+  stale P8 checkbox (the Query/Challenge/CrawledDoc handlers were already shipped in slices
+  12–16) and the stale `TODO(host)` comment (commitments are wired). Re-ran all three devnets
+  with fresh builds: `devnet-query` (verified query + challenge), `devnet-slash` (validator
+  slashed the hoster), and `devnet-validators` (both validators finalized quorum commits via
+  the signed vote exchange). All pass. Updated the backlog's TODO table: the `TODO(host)`/
+  `TODO(api)` markers are resolved (the remaining source mentions are historical notes, not
+  orphaned markers). The P8 done-when is met with real QUIC.
 - State: idle
-- Next action: **post-v1 P8** — the done-when is reached: a peer gets proof-carrying hits over
-  the wire (slice 13/14) and a running node detects a PoSt fault and settles a slash with the
-  commitments wired (slice 15/16), all proven with real QUIC. The remaining open item is the
-  P8 backstop/audit sign-off (out-of-band) and any post-v1 priorities beyond P8. Per
-  [08-post-v1-priorities.md](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps).
-  The query-role API at `api_bind` (slice 6), epoch seed generation (slice 7), the BFT round
-  (slice 8), peer-key committee wiring (slice 9), the signed vote exchange (slice 10), and
-  the cross-crawler PoC resolver (slice 11) shipped. The in-repo v1 arc is done (`72 / 72`);
-  the auditor's sign-off remains out-of-band.
+- Next action: **beyond P8** — the in-repo priorities plan (P1–P7) and P8 are shipped and the
+  devnets prove the P8 done-when. What remains is research/hardening the backlog lists as open
+  (a shared/global crawl frontier, DHT provider-record sizing, Prometheus exposition, network
+  stake/reputation damping) — none is a shipped-module task. The in-repo v1 arc is done (`72 / 72`);
+  the auditor's sign-off remains out-of-band. Per
+  [07-backlog.md](07-backlog.md) and [08-post-v1-priorities.md](08-post-v1-priorities.md).
 
 ### Audit gaps — status
 

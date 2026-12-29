@@ -138,5 +138,9 @@ Every `TODO(...)` marker in the source maps to a plan entry, so no marker is orp
 
 | Marker | Location | Tracked in |
 |---|---|---|
-| `TODO(host)` — Query/Challenge/`CrawledDoc` handlers | [`argus-node/src/main.rs`](../crates/argus-node/src/main.rs) | [08 · P8](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps) |
-| `TODO(api)` — serve the query-role API | [`argus-node/src/main.rs`](../crates/argus-node/src/main.rs) | [08 · P8](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps) (vehicles [08 · P6](08-post-v1-priorities.md)) |
+| `TODO(host)` — Query/Challenge/`CrawledDoc` handlers | [`argus-node/src/main.rs`](../crates/argus-node/src/main.rs) | [08 · P8](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps) — **shipped** (slices 12–16) |
+| `TODO(api)` — serve the query-role API | [`argus-node/src/main.rs`](../crates/argus-node/src/main.rs) | [08 · P8](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps) — **shipped** (slice 6, vehicles [08 · P6](08-post-v1-priorities.md)) |
+
+The `TODO(host)`/`TODO(api)` markers are resolved; the two remaining `TODO(...)` mentions in
+the source are historical notes (a doc comment saying the gap "was a TODO made real", and a
+test-only accessor). Nothing is an orphaned marker.

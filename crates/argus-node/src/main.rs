@@ -702,9 +702,8 @@ async fn boot_network(cli: &Cli, config: &NodeConfig) -> Result<()> {
     // A validating node settles one epoch per tick: each epoch it sweeps every
     // hoster it knows with a PoSt challenge, credits the proofs, slashes the
     // faults. Only the `validator` role runs it; the other roles just carry the
-    // wire. With no placement learned yet it settles each epoch clean, and
-    // starts slashing the moment the request handlers supply a
-    // `ShardCommitment` (TODO(host)).
+    // wire. With no `--commitment` it settles each epoch clean; with one it
+    // sweeps those shard commitments and slashes any hoster whose PoSt fails.
     //
     // The committee is built from the real peer keys the transport verified in
     // handshakes (see `Libp2pNetwork::peer_verifier_snapshot`), so the BFT round

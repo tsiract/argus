@@ -194,7 +194,12 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
   reputation most-authoritative-first. A test shows a cheap Sybil that has *higher raw* graph
   trust than an honest page sinking below it after damping — the ranking-path ordering the
   §6 damping is meant to produce. `make lint`, the workspace suite, and the devnets stay green.
-- Slice 24 (this run): **shared crawl frontier shipped.** `SharedFrontier` in
+- Slice 25 (this run): **parallel crawl shipped.** `/crawl` accepts `workers`; above 1 it
+  runs a concurrent walk on one `SharedFrontier` (dedup) and one shared depth map, so workers
+  fetch distinct pages and no URL is fetched twice. `parallel_crawl_fetches_each_page_once_across_workers`
+  serves a 5-page site from a mock server with 4 workers and asserts every path was requested
+  exactly once and all 5 were indexed. `workers = 1` keeps the sequential walk unchanged.
+- Slice 24: **shared crawl frontier shipped.** `SharedFrontier` in
   `argus-crawler` dedups by URL hash and enforces a per-host minimum interval, shared
   across crawler tasks (behind a `Mutex`/`Arc`). `two_crawlers_sharing_a_frontier_never_double_fetch_or_hammer_a_host`
   runs two crawlers over 25 URLs and proves every URL is fetched once and same-host

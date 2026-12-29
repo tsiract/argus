@@ -98,9 +98,10 @@ plan when they become necessary; **shipped** entries are struck through and kept
   shipped in slice 23.)
 - **Shared crawl frontier** — a frontier shared by concurrent crawlers: dedup by URL hash
   plus a per-host minimum interval so they do not double-fetch or hammer a host.
-  **Shipped (in-process):** `SharedFrontier` in `argus-crawler` (tested with two crawlers
-  over 25 URLs). Still open: wiring it into a parallel crawl and a networked/shared
-  coordination backing for cross-process frontiers.
+  **Shipped:** `SharedFrontier` in `argus-crawler` (tested with two crawlers over 25 URLs),
+  and wired into `/crawl` with `workers > 1` (parallel crawl test: 4 workers, 5 pages, each
+  fetched once). Still open: a networked/shared coordination backing for cross-process
+  frontiers.
   **Shipped:** the Kademlia `MemoryStore` is built with explicit caps
   (`dht_store_config` / `KAD_MAX_*`: `max_records` 4096, `max_providers_per_key` 64,
   `max_provided_keys` 4096) instead of the silent defaults, and

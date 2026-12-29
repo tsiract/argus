@@ -35,14 +35,17 @@ mod ratelimit;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use argus_core::PROTOCOL_VERSION;
 use argus_core::crypto::{Hash, MerkleProof};
 use argus_core::merkle::MerkleTree;
-use argus_crawler::{FeedItem, FeedSubscription, Frontier, PageMeta, parse_feed};
+use argus_crawler::{FeedItem, FeedSubscription, Frontier, PageMeta, SharedFrontier, parse_feed};
 use argus_econ::{HosterHealth, HosterRewards, Rates};
 use argus_net::GenesisSpec;
 use argus_query::Component;
@@ -356,6 +359,11 @@ struct CrawlRequest {
     /// Defaults to `true`.
     #[serde(default)]
     same_host: Option<bool>,
+    /// Worker tasks fetching concurrently. Defaults to `1` (the sequential walk);
+    /// the shared frontier deduplicates URLs across workers and guards a shared
+    /// depth map, so they never fetch the same page twice.
+    #[serde(default)]
+    workers: Option<usize>,
 }
 
 /// Result of a crawl. `url`/`outcome`/`fetched`/`feed_subscribed` describe the
@@ -757,6 +765,19 @@ async fn crawl(
     let (mut seed_outcome, mut seed_fetched, mut seed_feed) =
         (IndexOutcome::SkippedRobots, false, None);
 
+    // A multi-worker walk shares one frontier (dedup) and one depth map, so the
+    // workers fetch distinct pages concurrently. One worker keeps the sequential
+    // walk, which needs no shared state.
+    let workers = req.workers.unwrap_or(1).clamp(1, 16);
+    if workers > 1 {
+        return Ok(Json(
+            crawl_parallel(
+                &state, &req.url, depth, max_pages, same_host, scope, workers,
+            )
+            .await?,
+        ));
+    }
+
     let mut frontier = Frontier::new();
     frontier.push(&req.url);
     let mut depth_of: HashMap<String, u32> = HashMap::new();
@@ -833,6 +854,211 @@ async fn crawl(
         indexed,
         depth,
     }))
+}
+
+/// Shared state for a multi-worker walk: one deduping frontier, one depth map,
+/// one seed slot, and the counters every worker updates.
+struct ParallelCrawl {
+    ctx: Arc<CrawlCtx>,
+    frontier: SharedFrontier,
+    depth_of: Mutex<HashMap<String, u32>>,
+    seed: Mutex<SeedFacts>,
+    crawled: AtomicUsize,
+    indexed: AtomicUsize,
+    seed_url: String,
+    max_pages: usize,
+    max_depth: u32,
+    same_host: bool,
+    scope: String,
+}
+
+/// The pieces of [`AppState`] a worker task needs, cloned into `Arc`s so the
+/// tasks can own them.
+struct CrawlCtx {
+    engine: Arc<Mutex<LocalEngine>>,
+    http: reqwest::Client,
+    robots: Arc<CrawlGate>,
+}
+
+/// The seed's outcome, fetched flag and subscribed feed, shared by the workers.
+struct SeedFacts {
+    outcome: &'static str,
+    fetched: bool,
+    feed: Option<String>,
+}
+
+impl ParallelCrawl {
+    fn new(
+        state: &AppState,
+        seed_url: &str,
+        max_pages: usize,
+        max_depth: u32,
+        same_host: bool,
+        scope: String,
+    ) -> Self {
+        let ctx = Arc::new(CrawlCtx {
+            engine: state.engine.clone(),
+            http: state.http.clone(),
+            robots: state.robots.clone(),
+        });
+        let frontier = SharedFrontier::new(Duration::ZERO);
+        frontier.push(seed_url);
+        Self {
+            ctx,
+            frontier,
+            depth_of: Mutex::new(HashMap::new()),
+            seed: Mutex::new(SeedFacts {
+                outcome: "skipped_robots",
+                fetched: false,
+                feed: None,
+            }),
+            crawled: AtomicUsize::new(0),
+            indexed: AtomicUsize::new(0),
+            seed_url: seed_url.to_owned(),
+            max_pages,
+            max_depth,
+            same_host,
+            scope,
+        }
+    }
+
+    /// Fetch and index one URL, then enqueue its same-scope links at the next
+    /// depth. Each worker loops until the frontier drains or the page cap is hit.
+    async fn worker(self: &Arc<Self>) {
+        loop {
+            if self.crawled.load(Ordering::SeqCst) >= self.max_pages {
+                break;
+            }
+            let Some(url) = self.frontier.pop(Instant::now()) else {
+                if self.frontier.is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                continue;
+            };
+            self.crawled.fetch_add(1, Ordering::SeqCst);
+
+            let depth = self
+                .depth_of
+                .lock()
+                .expect("depth map")
+                .get(&url)
+                .copied()
+                .unwrap_or(0);
+            let is_seed = url == self.seed_url;
+            let html = match polite_fetch_ctx(&self.ctx, &url).await {
+                Ok(FetchOutcome::Fetched(html)) => html,
+                Ok(FetchOutcome::Blocked) => {
+                    if is_seed {
+                        *self.seed.lock().expect("seed") = SeedFacts {
+                            outcome: "skipped_robots",
+                            fetched: false,
+                            feed: None,
+                        };
+                    }
+                    continue;
+                }
+                Err(_) => {
+                    if is_seed {
+                        *self.seed.lock().expect("seed") = SeedFacts {
+                            outcome: "error",
+                            fetched: false,
+                            feed: None,
+                        };
+                    }
+                    // A dead link mid-walk is not fatal; only the seed's failure
+                    // changes the reported outcome (the sequential walk returns an
+                    // error for it, but a parallel walk reports it in the result).
+                    continue;
+                }
+            };
+
+            let now = now_unix();
+            let links = if depth < self.max_depth {
+                resolve_links(&url, &PageMeta::parse(&html).links)
+            } else {
+                Vec::new()
+            };
+            let (outcome, feed) = {
+                let mut engine = self.ctx.engine.lock().expect("engine lock poisoned");
+                let outcome = engine.index_page(&url, &html, now, None);
+                let feed = if is_seed {
+                    engine.auto_subscribe(&url, &html).map(|s| s.feed_url)
+                } else {
+                    None
+                };
+                (outcome, feed)
+            };
+            if is_seed {
+                *self.seed.lock().expect("seed") = SeedFacts {
+                    outcome: outcome.as_str(),
+                    fetched: true,
+                    feed,
+                };
+            }
+            if outcome == IndexOutcome::Indexed {
+                self.indexed.fetch_add(1, Ordering::SeqCst);
+            }
+
+            for link in links {
+                if self.same_host && origin_of(&link) != self.scope {
+                    continue;
+                }
+                let mut depth_of = self.depth_of.lock().expect("depth map");
+                if depth_of.contains_key(&link) {
+                    continue;
+                }
+                depth_of.insert(link.clone(), depth + 1);
+                drop(depth_of);
+                self.frontier.push(&link);
+            }
+        }
+    }
+}
+
+/// Polite fetch for the parallel walk (same rules as [`polite_fetch`]).
+async fn polite_fetch_ctx(ctx: &CrawlCtx, url: &str) -> Result<FetchOutcome, ApiError> {
+    if !ctx.robots.permit(&ctx.http, url, USER_AGENT).await {
+        return Ok(FetchOutcome::Blocked);
+    }
+    ctx.robots.respect_delay(url, USER_AGENT).await;
+    let html = fetch(&ctx.http, url).await?;
+    Ok(FetchOutcome::Fetched(html))
+}
+
+/// The `/crawl` walk with `workers` concurrent fetchers sharing one frontier and
+/// one depth map, so no URL is fetched twice. `workers` must be > 1.
+async fn crawl_parallel(
+    state: &AppState,
+    seed_url: &str,
+    max_depth: u32,
+    max_pages: usize,
+    same_host: bool,
+    scope: String,
+    workers: usize,
+) -> Result<IndexResult, ApiError> {
+    let crawl = Arc::new(ParallelCrawl::new(
+        state, seed_url, max_pages, max_depth, same_host, scope,
+    ));
+    let mut handles = Vec::with_capacity(workers);
+    for _ in 0..workers {
+        let c = Arc::clone(&crawl);
+        handles.push(tokio::spawn(async move { c.worker().await }));
+    }
+    for h in handles {
+        // A worker panic would lose the walk; surface it as an error.
+        h.await.expect("crawl worker panicked");
+    }
+    let seed = crawl.seed.lock().expect("seed");
+    Ok(IndexResult {
+        url: seed_url.to_owned(),
+        outcome: seed.outcome,
+        fetched: seed.fetched,
+        feed_subscribed: seed.feed.clone(),
+        crawled: crawl.crawled.load(Ordering::SeqCst),
+        indexed: crawl.indexed.load(Ordering::SeqCst),
+        depth: max_depth,
+    })
 }
 
 /// List the per-site feed subscriptions.
@@ -1119,6 +1345,7 @@ fn init_tracing() {
 mod tests {
     use super::*;
     use argus_query::light::{LightHit, verify_and_rank};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn page(title: &str, body: &str) -> String {
         format!(
@@ -1204,5 +1431,139 @@ mod tests {
         assert_eq!(report.rewards.projected_total(), argus_econ::Obol::ZERO);
         assert!(report.health.is_healthy());
         assert_eq!(report.network, "argus-test");
+    }
+
+    /// A tiny static site for crawl tests: serves a few linked pages and counts
+    /// every request per path, so a test can assert no URL was fetched twice.
+    struct MockSite {
+        base: String,
+        requests: Arc<Mutex<HashMap<String, usize>>>,
+        server: tokio::task::JoinHandle<()>,
+    }
+
+    impl MockSite {
+        async fn start() -> Self {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind mock");
+            let base = format!("http://{}", listener.local_addr().expect("local addr"));
+            let requests: Arc<Mutex<HashMap<String, usize>>> = Arc::new(Mutex::new(HashMap::new()));
+            let requests_for_loop = Arc::clone(&requests);
+            let server = tokio::spawn(async move {
+                loop {
+                    let Ok((mut stream, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let requests = Arc::clone(&requests_for_loop);
+                    tokio::spawn(async move {
+                        // Read the request line (enough to learn the path).
+                        let mut buf = [0u8; 1024];
+                        let Ok(n) = stream.read(&mut buf).await else {
+                            return;
+                        };
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let path = req
+                            .split_whitespace()
+                            .nth(1)
+                            .unwrap_or("/")
+                            .split('?')
+                            .next()
+                            .unwrap_or("/")
+                            .to_owned();
+                        *requests
+                            .lock()
+                            .expect("requests")
+                            .entry(path.clone())
+                            .or_insert(0) += 1;
+                        let (status, ctype, body): (&str, &str, String) = match path.as_str() {
+                            "/robots.txt" => ("200 OK", "text/plain", String::new()),
+                            "/" => (
+                                "200 OK",
+                                "text/html",
+                                page("Home", "home").replace(
+                                    "</body>",
+                                    "<a href=\"/a\">a</a><a href=\"/b\">b</a><a href=\"/c\">c</a></body>",
+                                ),
+                            ),
+                            "/a" => (
+                                "200 OK",
+                                "text/html",
+                                page("A", "alpha").replace(
+                                    "</body>",
+                                    "<a href=\"/d\">d</a></body>",
+                                ),
+                            ),
+                            "/b" => ("200 OK", "text/html", page("B", "bravo")),
+                            "/c" => ("200 OK", "text/html", page("C", "charlie")),
+                            "/d" => ("200 OK", "text/html", page("D", "delta")),
+                            _ => ("404 Not Found", "text/plain", "nope".to_owned()),
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                        let _ = stream.flush().await;
+                    });
+                }
+            });
+            Self {
+                base,
+                requests,
+                server,
+            }
+        }
+    }
+
+    /// The parallel `/crawl` walk shares one frontier and one depth map, so with
+    /// several workers every page is fetched exactly once and all get indexed.
+    #[tokio::test]
+    async fn parallel_crawl_fetches_each_page_once_across_workers() {
+        let site = MockSite::start().await;
+        let state = AppState {
+            engine: Arc::new(Mutex::new(LocalEngine::default())),
+            http: reqwest::Client::new(),
+            limiter: Arc::new(Mutex::new(RateLimiter::new(
+                0,
+                Duration::from_secs(60),
+                Instant::now(),
+            ))),
+            metrics: Arc::new(Metrics::new()),
+            robots: Arc::new(CrawlGate::new()),
+            genesis: Arc::new(GenesisSpec::local("argus-test")),
+        };
+
+        let seed = format!("{}/", site.base);
+        let result = crawl_parallel(
+            &state,
+            &seed,
+            2,    // max depth
+            50,   // max pages
+            true, // same host
+            origin_of(&seed),
+            4, // workers
+        )
+        .await
+        .expect("parallel crawl");
+
+        // Five distinct pages (/, /a, /b, /c, /d) were crawled and indexed.
+        assert_eq!(result.crawled, 5, "crawled {}", result.crawled);
+        assert_eq!(result.indexed, 5, "indexed {}", result.indexed);
+        assert_eq!(result.outcome, "indexed");
+        assert!(result.fetched);
+
+        // The decisive assertion: each path was requested exactly once, even
+        // though four workers fetched concurrently.
+        let requests = site.requests.lock().expect("requests");
+        for path in ["/", "/a", "/b", "/c", "/d"] {
+            assert_eq!(
+                requests.get(path).copied().unwrap_or(0),
+                1,
+                "{path} was fetched more than once under concurrency"
+            );
+        }
+        // Detach the accept loop; the test runtime ends with it.
+        drop(site.server);
     }
 }

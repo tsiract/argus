@@ -247,8 +247,17 @@ flowchart LR
     from it. Proven by `validator::tests::committing_an_epoch_chains_the_next_seed_from_its_digest`,
     `the_seed_for_an_epoch_is_not_a_function_of_the_epoch_alone`, and
     `the_fallback_seed_is_random_per_process`.
-  - [ ] `argus-consensus` — a **BFT round protocol** (propose/vote/commit) behind the existing
-    quorum math ([security.md §8.4](../docs/security.md)).
+  - [x] `argus-consensus` — a **BFT round protocol** (propose/vote/commit) behind the existing
+    quorum math ([security.md §8.4](../docs/security.md)). **Shipped:** `round.rs` adds a
+    deterministic leader (`leader_for`), propose → collect votes → commit. Votes are checked
+    against the commit digest and committee membership, and the commit finalizes only with
+    quorum **and** cryptographic signature verification (`BftRound::commit`, delegating to
+    `EpochLoop::commit`). A partial vote set does not finalize; a forged or non-committee vote
+    is rejected. `ValidatorLoop::with_committee` drives it, and
+    `validator::tests::the_loop_finalizes_a_quorum_commit_that_chains_the_next_seed` proves a
+    quorum commit carries valid signatures and chains the next seed. *Remaining gap:* the live
+    node has no peer-key registry wired into its committee, so it finalizes unsigned until that
+    is wired (the networking half of P8).
   - [ ] `argus-crawler` — the **cross-crawler PoC resolver**: the two-crawler disagreement /
     challenge window ([security.md §8.6](../docs/security.md)).
 - **Done when:** a peer over the wire issues a `Query` and gets proof-carrying hits, and a running

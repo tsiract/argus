@@ -155,7 +155,7 @@ adjudication is needed.
 | Erasure durability | **Present** — systematic Reed–Solomon `10+4`; rebuilds from any `10` of `14` (tested) |
 | Ranking manipulation resistance | **Partial** — client re-ranks, but trust/quality not yet on the wire |
 | Sybil resistance | **Present** — stake-gated + registration PoW ticket (both shipped & tested) |
-| Byzantine consensus safety | **Prototype** — quorum math and commit-signature-byte verification exist; the epoch seed now chains from the prior commit (live loop); no BFT round protocol |
+| Byzantine consensus safety | **Prototype** — quorum math, commit-signature-byte verification, the epoch seed chain, and a propose/vote/commit BFT round all exist; the live node finalizes unsigned until its peer set is wired |
 | Identity authentication | **Present** — Ed25519 identities; handshake, PoC admission, and commit co-signatures all verify the bytes; only `Receipt.signature` is not yet checked |
 | Fault enforcement (slashing) | **Present** — `EpochLoop::settle` seizes the whole stake of provably faulty nodes (tested), and the daemon's `validator` role now runs the live fault-detection loop that calls it each epoch |
 | Transport security | **Present** — the QUIC wire ships (`Libp2pNetwork`) with live discovery, and the daemon answers `CrawledDoc` / `Query` / `Challenge` requests over it |
@@ -168,8 +168,9 @@ storage proofs are real, tested, and reduce cheating to a falsifiable statement 
 identities, the signed handshake, the registration PoW ticket, cryptographic commit-signature
 verification, stake slashing, and a running validator loop that detects faults and settles
 slashes all ship and are tested. Epoch seed generation now ships for the live loop (the seed
-chains from the prior commit's digest). The frontier has moved to the **network**: the BFT
-round protocol and the cross-crawler PoC resolver are the outstanding consensus pieces (the
+chains from the prior commit's digest). The frontier has moved to the **network**: the
+cross-crawler PoC resolver is the remaining consensus piece (the BFT round ships
+for the loop's commit path; wiring it to the live peer set is outstanding, and the
 QUIC transport and the daemon's per-request `CrawledDoc` / `Query` / `Challenge` handlers,
 plus its HTTP query-role API at `api_bind`, now ship).
 Treat Argus today as a **verifiable-storage research prototype with a real crypto core**, not
@@ -204,8 +205,23 @@ Ordered roughly by security impact:
    state and never needs it. Tests: `committing_an_epoch_chains_the_next_seed_from_its_digest`,
    `the_seed_for_an_epoch_is_not_a_function_of_the_epoch_alone`,
    `the_fallback_seed_is_random_per_process`.
-4. **Real BFT consensus** — only quorum math; no propose/vote/commit rounds
-   ([lib.rs](../crates/argus-consensus/src/lib.rs)).
+4. **BFT round protocol — shipped for the loop's commit path (P8).** A real
+   propose/vote/commit round now lives in
+   [`round.rs`](../crates/argus-consensus/src/round.rs). The deterministic leader
+   for an epoch is `leader_for` (a hash of the epoch and the committee's sorted
+   ids), it proposes via `EpochLoop::propose`, every committee member signs the
+   commit digest, and the commit finalizes only with quorum **plus**
+   cryptographic verification of each signature (`BftRound::commit`). A partial
+   vote set does not finalize; a forged or non-committee vote is rejected. The
+   validator loop drives it when a committee is configured
+   (`ValidatorLoop::with_committee`), and the live node still finalizes through
+   its single-proposer path until peer keys are in a registry (see the note
+   below). Tests: `round::tests::{quorum_finalizes_and_rejects_forged_or_foreign_votes,
+   without_quorum_the_round_does_not_finalize, the_leader_is_deterministic_and_rotates}`
+   and `validator::tests::the_loop_finalizes_a_quorum_commit_that_chains_the_next_seed`.
+   *Remaining gap:* the live node has no peer-key registry wired into its committee,
+   so it finalizes a commit unsigned (single proposer) — wiring the round to a real
+   peer set is the networking half of P8.
 5. **libp2p transport's serving half** — **closed for the handlers (P8).** The QUIC wire
    ships (`Libp2pNetwork`), live discovery does too (seeds → DNS → Kademlia DHT provider
    records, keyed by `ShardId`), and the daemon's `CrawledDoc`, `Query`, and `Challenge`
@@ -280,8 +296,9 @@ frozen constant is a hard fork by definition.
 | Handshake authentication | a forged, replayed, or cross-network handshake is rejected before any payload is trusted | `argus-net/src/{handshake,signer}.rs` |
 | Snapshot commit co-signatures | a commit that names enough signer IDs but carries forged signature bytes is rejected | `argus-consensus/src/lib.rs` |
 
-**Explicitly out of scope** (specified, not built — see §4 and §8): a real BFT round protocol
-and the cross-crawler PoC resolver. (Epoch-seed generation ships for the live loop; see §8.3.) `Receipt.signature` byte verification
+**Explicitly out of scope** (specified, not built — see §4 and §8): wiring the BFT round to the
+live peer set (the round itself ships for the loop's commit path) and the cross-crawler PoC
+resolver. (Epoch-seed generation ships for the live loop; see §8.3.) `Receipt.signature` byte verification
 is the one remaining unchecked signature. Findings that reduce to these known gaps are expected;
 the audit's value is in the *shipped* verification core above — now including the signed handshake,
 the registration PoW ticket, cryptographic commit-signature verification, and stake slashing driven

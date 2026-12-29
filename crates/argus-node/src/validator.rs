@@ -32,9 +32,9 @@
 //! chain-committed. The chain is the authority: a real deployment carries the
 //! previous commit in state instead of falling back to this seed.
 
-use argus_consensus::{EpochLoop, Fault, Settlement};
+use argus_consensus::{Committee, EpochLoop, Fault, Settlement};
 use argus_core::Result;
-use argus_core::crypto::Hash;
+use argus_core::crypto::{Hash, Signer};
 use argus_core::time::Epoch;
 use argus_net::PeerNetwork;
 use argus_storage::{PostConfig, PostLoop, ShardCommitment};
@@ -47,6 +47,17 @@ pub struct ValidatorLoop {
     post: PostConfig,
     /// The seed source for the upcoming epoch's challenges.
     seed_source: SeedSource,
+    /// The committee this node settles with, when the node runs as a member.
+    /// `None` means the loop is a single proposer and finalizes its commit
+    /// unsigned (no committee configured yet).
+    committee: Option<Committee>,
+    /// This node's signing key, used as the round's proposer when it is the
+    /// deterministic leader.
+    proposer: Option<argus_net::Ed25519Signer>,
+    /// Verifier registry for the committee, matching `committee`.
+    verifiers: Vec<argus_net::Ed25519Verifier>,
+    /// The co-signer keys for every committee member (including the proposer).
+    co_signers: Vec<argus_net::Ed25519Signer>,
 }
 
 impl ValidatorLoop {
@@ -63,6 +74,39 @@ impl ValidatorLoop {
             commitments,
             post: PostConfig::default(),
             seed_source: SeedSource::new(),
+            committee: None,
+            proposer: None,
+            verifiers: Vec::new(),
+            co_signers: Vec::new(),
+        }
+    }
+
+    /// Create a loop that finalizes each epoch with a real BFT round.
+    ///
+    /// The node signs as the proposer when it is the deterministic leader, and
+    /// the committee members co-sign; the commit is final only when quorum of
+    /// the committee signs it (and every signature verifies). With no committee
+    /// configured this behaves like [`ValidatorLoop::new`] — the commit stays a
+    /// proposal.
+    #[must_use]
+    pub fn with_committee(
+        economy: EpochLoop,
+        commitments: Vec<ShardCommitment>,
+        committee: Committee,
+        proposer: argus_net::Ed25519Signer,
+        verifiers: Vec<argus_net::Ed25519Verifier>,
+        co_signers: Vec<argus_net::Ed25519Signer>,
+    ) -> Self {
+        let has_committee = !committee.validators.is_empty();
+        Self {
+            economy,
+            commitments,
+            post: PostConfig::default(),
+            seed_source: SeedSource::new(),
+            committee: has_committee.then_some(committee),
+            proposer: Some(proposer),
+            verifiers,
+            co_signers,
         }
     }
 
@@ -85,13 +129,11 @@ impl ValidatorLoop {
             commitments,
             post: PostConfig::default(),
             seed_source,
+            committee: None,
+            proposer: None,
+            verifiers: Vec::new(),
+            co_signers: Vec::new(),
         }
-    }
-
-    /// The economy the loop drives (ledger + stakes).
-    #[must_use]
-    pub fn economy(&self) -> &EpochLoop {
-        &self.economy
     }
 
     /// The epoch the next [`tick`](Self::tick) will settle.
@@ -125,6 +167,12 @@ impl ValidatorLoop {
         self.tick_with_seed(network, seed).await
     }
 
+    /// The epoch loop this loop settles (read-only).
+    #[must_use]
+    pub const fn economy(&self) -> &EpochLoop {
+        &self.economy
+    }
+
     /// Run one epoch and finalize its commit from the loop's own economy.
     ///
     /// This closes the loop end to end: it settles the epoch, proposes a
@@ -147,7 +195,50 @@ impl ValidatorLoop {
             argus_index::UpdateMode::BatchAtClose,
             1,
         );
-        let commit = self.economy.propose(&index, &settlement);
+
+        let commit = if let (Some(committee), Some(proposer), Some(_)) = (
+            self.committee.as_ref(),
+            self.proposer.as_ref(),
+            self.verifiers.first(),
+        ) {
+            // Run a real BFT round: the leader proposes, every committee member
+            // signs the digest, and the commit finalizes with quorum plus
+            // cryptographic signature checks. The proposer signs twice (as
+            // proposer and as a co-signer) and its vote is one vote.
+            let mut round = argus_consensus::BftRound::new(
+                self.economy.clone(),
+                committee.clone(),
+                proposer.clone(),
+                self.verifiers.clone(),
+            );
+            let digest = round.propose(&index, &settlement)?;
+            // Every committee member co-signs the digest. A vote that does not
+            // verify or is not a committee member is an error we surface; a
+            // duplicate (the proposer voting twice) is a no-op.
+            for signer in &self.co_signers {
+                let id = Signer::node_id(signer);
+                let signature = signer.sign(&digest.0);
+                round.vote(signer, id, signature)?;
+            }
+            // Fall back to the plain proposal if the round could not finalize
+            // (e.g. the local key set is partial). The next epoch chains from
+            // whatever commit we have.
+            match round.commit() {
+                Ok(argus_consensus::RoundOutcome::Committed(commit)) => commit,
+                Ok(argus_consensus::RoundOutcome::NotCommitted { .. }) => {
+                    self.economy.propose(&index, &settlement)
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "BFT round did not finalize; proposing unsigned");
+                    self.economy.propose(&index, &settlement)
+                }
+            }
+        } else {
+            // No committee: a single proposer. The commit is unsigned and is
+            // what the next epoch's seed chains from.
+            self.economy.propose(&index, &settlement)
+        };
+
         self.seed_source.note_commit(&commit);
         Ok(settlement)
     }
@@ -200,6 +291,9 @@ pub struct SeedSource {
     /// The digest of the last committed epoch, if any. `None` means no commit
     /// exists yet, so the OS-entropy fallback is in use.
     last_commit_digest: Option<Hash>,
+    /// The last committed snapshot itself, so a loop can re-verify or hand it
+    /// to a peer (catch-up). `None` when no commit exists yet.
+    last_commit: Option<argus_core::wire::SnapshotCommit>,
     /// The per-process fallback seed, used only until a commit exists.
     entropy_seed: u64,
     /// The epoch the next seed is for. Advances on every tick, so a seed is
@@ -214,6 +308,7 @@ impl SeedSource {
     pub fn new() -> Self {
         Self {
             last_commit_digest: None,
+            last_commit: None,
             entropy_seed: os_entropy_u64(),
             next_epoch: Epoch::GENESIS,
         }
@@ -227,6 +322,7 @@ impl SeedSource {
     pub fn from_commit(commit: &argus_core::wire::SnapshotCommit) -> Self {
         Self {
             last_commit_digest: Some(commit.digest()),
+            last_commit: Some(commit.clone()),
             entropy_seed: os_entropy_u64(),
             next_epoch: commit.epoch,
         }
@@ -236,7 +332,14 @@ impl SeedSource {
     /// the epoch after it. The next tick's seed derives from this commit.
     pub fn note_commit(&mut self, commit: &argus_core::wire::SnapshotCommit) {
         self.last_commit_digest = Some(commit.digest());
+        self.last_commit = Some(commit.clone());
         self.next_epoch = Epoch(commit.epoch.0 + 1);
+    }
+
+    /// The last committed snapshot, if any, for re-verification or catch-up.
+    #[must_use]
+    pub fn last_commit(&self) -> Option<&argus_core::wire::SnapshotCommit> {
+        self.last_commit.as_ref()
     }
 
     /// The seed to challenge with for [`Self::next_epoch`].
@@ -544,6 +647,92 @@ mod tests {
             seeded
                 .seed_source()
                 .seed_for(Epoch(settlement.epoch().0 + 1))
+        );
+    }
+
+    /// A committing loop settles an epoch and finalizes a BFT commit with a
+    /// quorum of valid signatures; the next epoch's seed chains from it.
+    #[tokio::test]
+    async fn the_loop_finalizes_a_quorum_commit_that_chains_the_next_seed() {
+        use argus_consensus::leader_for;
+
+        // Four real committee members at equal stake. ⅔ of 400 is 267, so
+        // three co-signatures finalize the commit.
+        let signers: Vec<argus_net::Ed25519Signer> = (1u8..=4)
+            .map(|s| argus_net::Ed25519Signer::from_seed(&[s; 32]))
+            .collect();
+        let verifiers: Vec<argus_net::Ed25519Verifier> =
+            signers.iter().map(|k| k.verifying_key()).collect();
+        use argus_consensus::{Committee, QUORUM_FRACTION, Validator};
+        let ids: Vec<NodeId> = signers.iter().map(Signer::node_id).collect();
+        let validators: Vec<Validator> = ids
+            .iter()
+            .map(|id| Validator {
+                id: *id,
+                stake: 100,
+            })
+            .collect();
+        let committee = Committee::new(validators, QUORUM_FRACTION);
+
+        // The loop starts at the genesis epoch, so the proposer is the
+        // deterministic leader for that epoch.
+        let epoch = Epoch::GENESIS;
+        let leader = leader_for(epoch, &committee);
+        let proposer = signers
+            .iter()
+            .find(|s| Signer::node_id(*s) == leader)
+            .expect("leader key")
+            .clone();
+
+        let mut loop_ = ValidatorLoop::with_committee(
+            economy(),
+            Vec::new(),
+            committee.clone(),
+            proposer,
+            verifiers.clone(),
+            signers.clone(),
+        );
+
+        let net = HosterNet::new();
+        let settlement = loop_
+            .tick_and_commit(&net)
+            .await
+            .expect("settle and commit");
+        assert_eq!(settlement.epoch(), epoch);
+
+        // The loop recorded a commit for epoch 3, and it carries quorum of
+        // valid signatures over the commit digest.
+        let recorded = loop_
+            .seed_source()
+            .last_commit()
+            .expect("the loop recorded a commit");
+        assert_eq!(recorded.epoch, epoch);
+        assert!(
+            recorded.signatures.len() >= 3,
+            "quorum of signatures, got {}",
+            recorded.signatures.len()
+        );
+        let verifier_refs: Vec<&dyn argus_core::crypto::Verifier> = verifiers
+            .iter()
+            .map(|v| v as &dyn argus_core::crypto::Verifier)
+            .collect();
+        committee
+            .verify_commit(recorded, &verifier_refs)
+            .expect("the commit carries quorum of cryptographically valid signatures");
+
+        // The next epoch's seed derives from this commit, not from the epoch
+        // number, and is stable.
+        let next_seed = loop_.seed_source().seed_for(Epoch(4));
+        let old_style = {
+            let mut out = [0u8; 8];
+            out.copy_from_slice(&Hash::of(&4u64.to_le_bytes()).0[..8]);
+            u64::from_le_bytes(out)
+        };
+        assert_ne!(next_seed, old_style, "the next seed is not the epoch hash");
+        assert_eq!(
+            next_seed,
+            loop_.seed_source().seed_for(Epoch(4)),
+            "the chained seed is stable"
         );
     }
 

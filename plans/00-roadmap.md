@@ -97,9 +97,12 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
   `a_refetch_matching_one_side_resolves_the_other_as_faulty`,
   `a_disagreement_inside_the_window_is_pending`,
   `a_disagreement_after_the_window_without_proof_is_unresolved`,
-  `a_refetch_matching_neither_side_is_pending` (all pass). *Remaining gap:* wiring the resolver
-  into a live two-crawler exchange with a real re-fetch and slashing (the resolver is proven
-  in-process; the live wiring is the next slice).
+  `a_refetch_matching_neither_side_is_pending`, and `a_live_refetch_proves_the_lie_faulty`
+  (a real local HTTP fetch proves the lie faulty — all pass). The resolver is wired into the
+  ingest path (`Indexer::resolve_conflicts` records provable faults) and the node tick calls
+  `DaemonResponder::resolve_pending` on a 30s cadence with a real `reqwest` re-fetch, recording
+  faulty crawlers for the epoch's slash. *Remaining gap:* none for the resolver itself; the
+  live two-process crawler exchange with a real re-fetch is the next slice.
 - State: idle
 - Next action: **post-v1 P8** — wire the cross-crawler resolver into a live two-crawler
   exchange (a real re-fetch and the slash path) — per

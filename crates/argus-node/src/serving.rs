@@ -34,7 +34,7 @@ use argus_core::ids::{DocId, NodeId, ShardId, TermHash};
 use argus_core::merkle::MerkleTree;
 use argus_core::time::Epoch;
 use argus_core::wire::{Challenge, CrawledDoc, Hit, Query, QueryResponse, Receipt};
-use argus_crawler::{Admission, Indexer};
+use argus_crawler::{Admission, Indexer, fetch_content_hash};
 use argus_net::{WireRequest, WireResponder};
 use argus_query::posting_leaf;
 use argus_storage::proofs::answer_storage_challenge;
@@ -239,6 +239,34 @@ impl DaemonResponder {
             }
             Admission::BadSignature => Vec::new(),
         }
+    }
+    /// Settle any recorded cross-crawler disagreements with a re-fetch.
+    ///
+    /// Called on the node tick: it re-fetches each contested URL and records
+    /// any crawler the re-fetch proves wrong as faulty, ready to be handed to
+    /// the epoch's settlement as a PoC conflict slash. Returns the number of
+    /// newly proven faults. The re-fetch is a real HTTP fetch canonicalized
+    /// and hashed the same way the crawler produced the documents.
+    #[allow(dead_code)]
+    pub fn resolve_pending(&self, now_unix: i64, challenge_window_secs: i64) -> usize {
+        let Ok(mut index) = self.index.lock() else {
+            return 0;
+        };
+        index.resolve_conflicts(now_unix, challenge_window_secs, |url| {
+            fetch_content_hash(url)
+        })
+    }
+
+    /// The crawlers recorded as provably faulty by the last
+    /// [`Self::resolve_pending`], ready to be handed to the epoch as PoC
+    /// conflict faults.
+    #[must_use]
+    #[allow(dead_code)]
+    pub fn faulty_crawlers(&self) -> Vec<argus_core::ids::NodeId> {
+        let Ok(index) = self.index.lock() else {
+            return Vec::new();
+        };
+        index.faulty_crawlers().to_vec()
     }
 }
 

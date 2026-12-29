@@ -14,7 +14,7 @@
 //! type is wired by the transport layer, so this pipeline stays agnostic to the
 //! signature scheme.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use argus_core::PROTOCOL_VERSION;
 use argus_core::crypto::{Hash, Signer, Verifier};
@@ -152,18 +152,43 @@ pub enum Admission {
 /// A document is admitted only if its signature verifies against its declared
 /// crawler, and only once per content hash — re-crawls that find unchanged
 /// content are dropped rather than duplicated.
-#[derive(Default)]
 pub struct Indexer {
     inverted: InvertedIndex,
     forward: ForwardIndex,
     seen: HashSet<Hash>,
+    /// URL -> the content hash first admitted for it. A second crawler's
+    /// document for the same URL with a different hash is a disagreement the
+    /// PoC resolver settles (see [`resolve_disagreement`]).
+    urls: HashMap<String, Hash>,
+    /// Provably faulty crawlers recorded so far, ready to be handed to the
+    /// epoch's settlement (`Fault::poc_conflict`).
+    faults: Vec<argus_core::ids::NodeId>,
+    /// URL -> the first document admitted for it (kept to pair with a later
+    /// different-hash document for the same URL).
+    url_docs: HashMap<String, CrawledDoc>,
+    /// Same-URL, different-hash doc pairs awaiting a re-fetch to settle.
+    disagreements: Vec<(CrawledDoc, CrawledDoc)>,
+}
+
+impl Default for Indexer {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Indexer {
     /// Create an empty indexer.
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            inverted: InvertedIndex::default(),
+            forward: ForwardIndex::default(),
+            seen: HashSet::new(),
+            urls: HashMap::new(),
+            url_docs: HashMap::new(),
+            faults: Vec::new(),
+            disagreements: Vec::new(),
+        }
     }
 
     /// Verify and admit a signed document.
@@ -181,6 +206,22 @@ impl Indexer {
         }
         if self.seen.contains(&doc.content_hash) {
             return Admission::Duplicate;
+        }
+        // Track URL -> first doc. A second crawler's different hash for the
+        // same URL is a cross-crawler disagreement; record the pair. The
+        // resolver settles it when a re-fetch is available (see
+        // `resolve_conflicts`).
+        match self.urls.get(&doc.source_url).copied() {
+            Some(existing) if existing != doc.content_hash => {
+                if let Some(first) = self.url_docs.get(&doc.source_url).cloned() {
+                    self.disagreements.push((first, doc.clone()));
+                }
+            }
+            Some(_) => {}
+            None => {
+                self.urls.insert(doc.source_url.clone(), doc.content_hash);
+                self.url_docs.insert(doc.source_url.clone(), doc.clone());
+            }
         }
         for (term, positions) in &doc.terms {
             self.inverted.insert(
@@ -202,6 +243,56 @@ impl Indexer {
         });
         self.seen.insert(doc.content_hash);
         Admission::Indexed
+    }
+
+    /// Settle every recorded cross-crawler disagreement with a re-fetch.
+    ///
+    /// For each same-URL/different-hash doc pair, re-fetch the URL and run
+    /// [`resolve_disagreement`]. A pair that resolves to a provable fault
+    /// (`Resolved { faulty }`) records that crawler as faulty; pairs that stay
+    /// pending or unresolved are kept for a later pass (not slashable without
+    /// proof). Returns the number of newly proven faults.
+    ///
+    /// `re_fetch` is the peer's re-fetch of the URL; it returns the content
+    /// hash the peer currently sees, or `None` if it cannot be fetched. The
+    /// caller (a hoster or the node) wires a real fetch here; the resolver
+    /// stays pure and testable.
+    pub fn resolve_conflicts(
+        &mut self,
+        now_unix: i64,
+        challenge_window_secs: i64,
+        mut re_fetch: impl FnMut(&str) -> Option<Hash>,
+    ) -> usize {
+        let pairs: Vec<(CrawledDoc, CrawledDoc)> = self.disagreements.clone();
+        let mut still = Vec::new();
+        let mut proven = 0;
+        for (first, second) in pairs {
+            match resolve_disagreement(&first, &second, now_unix, challenge_window_secs, || {
+                re_fetch(&first.source_url)
+            }) {
+                Disagreement::Resolved { faulty, .. } => {
+                    if !self.faults.contains(&faulty) {
+                        self.faults.push(faulty);
+                    }
+                    proven += 1;
+                }
+                // Still pending or unresolved: keep it for a later pass.
+                Disagreement::Pending { .. } | Disagreement::Unresolved => {
+                    still.push((first, second));
+                }
+                Disagreement::Consistent => {}
+            }
+        }
+        self.disagreements = still;
+        proven
+    }
+
+    /// The crawlers recorded as provably faulty by the last
+    /// [`Self::resolve_conflicts`] (or prior admissions), ready to be handed to
+    /// the epoch's settlement as `Fault::poc_conflict`.
+    #[must_use]
+    pub fn faulty_crawlers(&self) -> &[argus_core::ids::NodeId] {
+        &self.faults
     }
 
     /// Postings for a raw term (normalized before lookup).
@@ -345,6 +436,24 @@ pub fn resolve_disagreement(
         // crawler, so the disagreement is unresolved, not slashable.
         Disagreement::Unresolved
     }
+}
+
+/// Re-fetch `url` and return the content hash a peer currently sees.
+///
+/// This is the live re-fetch the PoC resolver needs: fetch the URL with an
+/// HTTP client, run it through the same canonicalization and hashing as
+/// [`sign_doc`], and return the resulting [`Hash`]. `None` if the fetch fails
+/// or the body is not valid UTF-8 after lossy decoding. The canonicalization
+/// is the one the crawler used, so a re-fetch of an unchanged static page
+/// yields the same hash and settles the disagreement.
+pub fn fetch_content_hash(url: &str) -> Option<Hash> {
+    let response = reqwest::blocking::get(url).ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let raw = response.bytes().ok()?.to_vec();
+    let canonical = canonicalize(&raw);
+    Some(canonical_hash(&canonical))
 }
 
 #[cfg(test)]
@@ -631,5 +740,150 @@ mod tests {
         );
         let outcome = resolve_disagreement(&doc_a, &doc_b, 1020, 60, || Some(Hash::of(b"moved")));
         assert!(matches!(outcome, Disagreement::Pending { .. }));
+    }
+
+    /// Admitting a second crawler's different doc for one URL records a
+    /// disagreement; resolving it with a re-fetch that matches the honest side
+    /// slashes the faulty crawler.
+    #[test]
+    fn resolve_conflicts_slashes_the_proven_faulty_crawler() {
+        let honest = TestSigner(1);
+        let faulty = TestSigner(2);
+        let good = sign_doc(
+            b"<p>true page</p>",
+            "https://e.com/r",
+            100,
+            Vec::new(),
+            &honest,
+        );
+        let lie = sign_doc(
+            b"<p>censored page</p>",
+            "https://e.com/r",
+            120,
+            Vec::new(),
+            &faulty,
+        );
+        let mut indexer = Indexer::new();
+        assert_eq!(indexer.admit(&good, &honest), Admission::Indexed);
+        assert_eq!(indexer.admit(&lie, &faulty), Admission::Indexed);
+        assert!(
+            indexer.faulty_crawlers().is_empty(),
+            "no fault before a re-fetch"
+        );
+        // Re-fetch sees the honest content; the faulty crawler is proven wrong.
+        let proven = indexer.resolve_conflicts(200, 60, |url| {
+            assert_eq!(url, "https://e.com/r");
+            Some(good.content_hash)
+        });
+        assert_eq!(proven, 1);
+        assert_eq!(
+            indexer.faulty_crawlers(),
+            &[argus_core::crypto::Signer::node_id(&faulty)]
+        );
+    }
+
+    /// Inside the window with no re-fetch, the disagreement stays pending and
+    /// no fault is recorded.
+    #[test]
+    fn resolve_conflicts_inside_the_window_records_no_fault() {
+        let honest = TestSigner(1);
+        let faulty = TestSigner(2);
+        let good = sign_doc(b"<p>page</p>", "https://e.com/s", 1000, Vec::new(), &honest);
+        let lie = sign_doc(
+            b"<p>other</p>",
+            "https://e.com/s",
+            1010,
+            Vec::new(),
+            &faulty,
+        );
+        let mut indexer = Indexer::new();
+        indexer.admit(&good, &honest);
+        indexer.admit(&lie, &faulty);
+        let proven = indexer.resolve_conflicts(1020, 60, |_| None);
+        assert_eq!(proven, 0);
+        assert!(indexer.faulty_crawlers().is_empty());
+    }
+
+    /// An inconclusive re-fetch after the window is unresolved, so no fault is
+    /// recorded (only proven faults are slashable).
+    #[test]
+    fn resolve_conflicts_without_proof_records_no_fault() {
+        let honest = TestSigner(1);
+        let faulty = TestSigner(2);
+        let good = sign_doc(b"<p>page</p>", "https://e.com/t", 1000, Vec::new(), &honest);
+        let lie = sign_doc(
+            b"<p>other</p>",
+            "https://e.com/t",
+            1010,
+            Vec::new(),
+            &faulty,
+        );
+        let mut indexer = Indexer::new();
+        indexer.admit(&good, &honest);
+        indexer.admit(&lie, &faulty);
+        // Re-fetch matches neither side; the window has closed, so unresolved.
+        let proven = indexer.resolve_conflicts(5000, 60, |_| Some(Hash::of(b"moved")));
+        assert_eq!(proven, 0);
+        assert!(indexer.faulty_crawlers().is_empty());
+    }
+
+    /// Live re-fetch: a local HTTP server serves the honest page; a lie for the
+    /// same URL is admitted, and the resolver's real fetch proves the lie
+    /// faulty. This exercises `fetch_content_hash` end to end.
+    #[test]
+    fn a_live_refetch_proves_the_lie_faulty() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::thread;
+
+        // Serve the honest page on a local port; answer one request, then exit.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let honest_body: &[u8] = b"<p>the true page content</p>";
+        let server = thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            // Read until the end of the headers.
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 512];
+            while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                }
+            }
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                honest_body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.write_all(honest_body);
+            let _ = stream.flush();
+        });
+
+        let honest = TestSigner(1);
+        let faulty = TestSigner(2);
+        let url = format!("http://{addr}/page");
+        let good = sign_doc(
+            b"<p>the true page content</p>",
+            &url,
+            100,
+            Vec::new(),
+            &honest,
+        );
+        let lie = sign_doc(b"<p>a censored version</p>", &url, 120, Vec::new(), &faulty);
+        let mut indexer = Indexer::new();
+        indexer.admit(&good, &honest);
+        indexer.admit(&lie, &faulty);
+        assert!(indexer.faulty_crawlers().is_empty());
+        // The live re-fetch (real HTTP) proves the lie faulty.
+        let proven = indexer.resolve_conflicts(200, 60, fetch_content_hash);
+        assert_eq!(proven, 1);
+        assert_eq!(
+            indexer.faulty_crawlers(),
+            &[argus_core::crypto::Signer::node_id(&faulty)]
+        );
+        server.join().ok();
     }
 }

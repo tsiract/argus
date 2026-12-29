@@ -275,10 +275,13 @@ flowchart LR
     [`resolve_disagreement`](../crates/argus-crawler/src/poc.rs) takes two `CrawledDoc`s for one
     URL, re-fetches, and returns `Resolved { honest, faulty }` (a provable fault — slash the
     faulty, reward the honest), `Pending` inside the challenge window, or `Unresolved` when the
-    window closes without proof (so only proven faults are slashable). Five tests pass, covering
-    consistent pages, a re-fetch that proves one side faulty, pending inside the window, and
-    unresolved after the window. (Wiring it into a live two-crawler exchange with a real re-fetch
-    and the slash call is the remaining slice.)
+    window closes without proof (so only proven faults are slashable). Tests pass, covering
+    consistent pages, a re-fetch that proves one side faulty, pending inside the window,
+    unresolved after the window, and a live local-HTTP re-fetch that proves a lie faulty
+    (`a_live_refetch_proves_the_lie_faulty`). It is wired into the ingest path
+    (`Indexer::resolve_conflicts`) and the node tick (`DaemonResponder::resolve_pending`, a real
+    `reqwest` re-fetch, faulty crawlers recorded for the epoch slash). The remaining slice is
+    the live two-process crawler exchange.
 - **Done when:** a peer over the wire issues a `Query` and gets proof-carrying hits, and a running
   node detects a PoSt fault and settles a slash — with the commit signatures cryptographically
   checked.

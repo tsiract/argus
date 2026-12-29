@@ -517,6 +517,8 @@ async fn boot_network(cli: &Cli, config: &NodeConfig) -> Result<()> {
     net.set_responder(Arc::clone(&responder) as Arc<dyn argus_net::WireResponder>)
         .await
         .context("installing the wire request responder")?;
+    // A clone for the PoC re-fetch ticker; the api surface owns the original.
+    let resolver = Arc::clone(&responder);
 
     // The query role's HTTP surface at `api_bind`: `/health`, `/search`,
     // `/stats`, `/metrics`. It shares the responder's index, so `/search`
@@ -657,12 +659,34 @@ async fn boot_network(cli: &Cli, config: &NodeConfig) -> Result<()> {
         );
     }
 
+    // Settle cross-crawler PoC disagreements on their own cadence: re-fetch
+    // each contested URL and record any crawler the re-fetch proves wrong as
+    // faulty, ready for the epoch's slash (slice 11).
+    let mut resolve_ticker = tokio::time::interval(std::time::Duration::from_secs(30));
+    resolve_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    resolve_ticker.tick().await;
+
     tracing::info!("wire running — press Ctrl-C to stop");
     let mut reported = 0;
     let mut handlers = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => break,
+            _ = resolve_ticker.tick() => {
+                // Settle any recorded cross-crawler disagreements (slice 11).
+                let now_unix = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                let proven = resolver.resolve_pending(now_unix, 300);
+                if proven > 0 {
+                    tracing::info!(
+                        proven,
+                        faults = ?resolver.faulty_crawlers(),
+                        "cross-crawler PoC disagreements resolved; faulty crawlers recorded for slashing"
+                    );
+                }
+            }
             () = tokio::time::sleep(Duration::from_millis(250)) => {
                 // Reap finished handlers so the set cannot grow unbounded.
                 while handlers.try_join_next().is_some() {}

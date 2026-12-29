@@ -58,6 +58,10 @@ pub struct ValidatorLoop {
     verifiers: Vec<argus_net::Ed25519Verifier>,
     /// The co-signer keys for every committee member (including the proposer).
     co_signers: Vec<argus_net::Ed25519Signer>,
+    /// Fingerprint of the held-key set the current committee was built from, so
+    /// [`ValidatorLoop::retarget_committee`] only rebuilds when it changes.
+    #[cfg_attr(not(feature = "libp2p"), allow(dead_code))]
+    committee_fingerprint: Option<u64>,
 }
 
 impl ValidatorLoop {
@@ -78,7 +82,113 @@ impl ValidatorLoop {
             proposer: None,
             verifiers: Vec::new(),
             co_signers: Vec::new(),
+            committee_fingerprint: None,
         }
+    }
+
+    /// Create a loop whose committee is the set of peers the transport has a
+    /// verified handshake with, so the BFT round co-signs with real peer keys.
+    ///
+    /// A committee can only finalize when every member signs with its own key,
+    /// and this loop only holds the keys it is given. So this builder builds a
+    /// committee from the peer set **only when the loop also holds every
+    /// member's key** — which is the case for a devnet where one process drives
+    /// several identities, or for tests. Otherwise it runs as a single proposer
+    /// and finalizes its commit unsigned, honestly, until it holds the keys.
+    ///
+    /// `proposer` is this node's signing key, used as the round's proposer when
+    /// it is the deterministic leader. The peers' keys come from
+    /// `net.peer_verifier_snapshot()`; this function cannot sign for a peer whose
+    /// key it does not hold, so a peer-only committee without local keys is not
+    /// finalized (see the docs for the live multi-node wiring).
+    ///
+    /// # Errors
+    /// Returns an error if the transport's driver is gone (it cannot report its
+    /// peers).
+    #[cfg(feature = "libp2p")]
+    #[cfg(feature = "libp2p")]
+    pub async fn with_peer_committee(
+        economy: EpochLoop,
+        commitments: Vec<ShardCommitment>,
+        net: &argus_net::Libp2pNetwork,
+        proposer: argus_net::Ed25519Signer,
+        held_keys: &[argus_net::Ed25519Signer],
+    ) -> Result<Self, argus_core::ArgusError> {
+        // The transport's peer set. A committee can only finalize when this
+        // loop holds every member's key (see the doc), so the peer count alone
+        // is not enough; we keep the snapshot for the log below.
+        let peer_count = net
+            .peer_verifier_snapshot()
+            .await
+            .map_err(|e| {
+                tracing::warn!(%e, "could not read the peer key set; running as a single proposer");
+                e
+            })
+            .unwrap_or_default()
+            .len();
+
+        // Build the committee from the keys this loop holds; a set too small
+        // for a quorum yields `None` and the loop runs as a single proposer.
+        let (committee, verifiers, co_signers) =
+            match Self::committee_for_held_keys(held_keys, &proposer) {
+                Some((committee, verifiers, co_signers)) => {
+                    (Some(committee), verifiers, co_signers)
+                }
+                None => (None, Vec::new(), Vec::new()),
+            };
+        if peer_count == 0 {
+            tracing::debug!("no peers handshaked; running as a single proposer");
+        }
+
+        Ok(Self {
+            economy,
+            commitments,
+            post: PostConfig::default(),
+            seed_source: SeedSource::new(),
+            committee,
+            proposer: Some(proposer),
+            verifiers,
+            co_signers,
+            committee_fingerprint: None,
+        })
+    }
+
+    /// Build the committee a loop should run on from the keys it holds.
+    ///
+    /// Returns `None` when the held-key set is too small to hold a quorum (one
+    /// key, so no ⅔ of distinct signers can commit), in which case the loop runs
+    /// as a single proposer. The peer set the transport reports is not enough by
+    /// itself — a committee can only finalize when every member signs with a key
+    /// this loop holds — so only held keys form members.
+    fn committee_for_held_keys(
+        held_keys: &[argus_net::Ed25519Signer],
+        proposer: &argus_net::Ed25519Signer,
+    ) -> Option<(
+        Committee,
+        Vec<argus_net::Ed25519Verifier>,
+        Vec<argus_net::Ed25519Signer>,
+    )> {
+        let mut members: Vec<(argus_core::ids::NodeId, argus_net::Ed25519Signer)> = held_keys
+            .iter()
+            .map(|k| (argus_core::crypto::Signer::node_id(k), k.clone()))
+            .collect();
+        let proposer_id = argus_core::crypto::Signer::node_id(proposer);
+        if !members.iter().any(|(id, _)| *id == proposer_id) {
+            members.push((proposer_id, proposer.clone()));
+        }
+        if members.len() < 2 {
+            return None;
+        }
+        let validators: Vec<argus_consensus::Validator> = members
+            .iter()
+            .map(|(id, _)| argus_consensus::Validator { id: *id, stake: 1 })
+            .collect();
+        let committee = Committee::new(validators, argus_consensus::QUORUM_FRACTION);
+        let verifiers: Vec<argus_net::Ed25519Verifier> =
+            members.iter().map(|(_, s)| s.verifying_key()).collect();
+        let co_signers: Vec<argus_net::Ed25519Signer> =
+            members.into_iter().map(|(_, s)| s).collect();
+        Some((committee, verifiers, co_signers))
     }
 
     /// Create a loop that finalizes each epoch with a real BFT round.
@@ -89,6 +199,7 @@ impl ValidatorLoop {
     /// configured this behaves like [`ValidatorLoop::new`] — the commit stays a
     /// proposal.
     #[must_use]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn with_committee(
         economy: EpochLoop,
         commitments: Vec<ShardCommitment>,
@@ -107,6 +218,7 @@ impl ValidatorLoop {
             proposer: Some(proposer),
             verifiers,
             co_signers,
+            committee_fingerprint: None,
         }
     }
 
@@ -133,6 +245,7 @@ impl ValidatorLoop {
             proposer: None,
             verifiers: Vec::new(),
             co_signers: Vec::new(),
+            committee_fingerprint: None,
         }
     }
 
@@ -171,6 +284,74 @@ impl ValidatorLoop {
     #[must_use]
     pub const fn economy(&self) -> &EpochLoop {
         &self.economy
+    }
+
+    /// Point the loop at the peer keys it currently holds, rebuilding the
+    /// committee only when the set of held keys changes.
+    ///
+    /// The live node learns its peers as they handshake, but the loop is built
+    /// before that. Each tick it re-reads what it holds and retargets if the
+    /// membership changed, so a node that starts alone joins the round once its
+    /// peers' keys are available. It only ever signs for keys it holds, so a
+    /// peer-only committee it cannot sign for is not adopted — the loop falls
+    /// back to a single proposer until the local key set matches a quorum-able
+    /// set (the devnet-driver / test case).
+    #[cfg(feature = "libp2p")]
+    pub async fn retarget_committee(
+        &mut self,
+        net: &argus_net::Libp2pNetwork,
+        held_keys: &[argus_net::Ed25519Signer],
+    ) {
+        let peers = net.peer_verifier_snapshot().await.unwrap_or_default();
+        let mut members: Vec<(argus_core::ids::NodeId, argus_net::Ed25519Signer)> = held_keys
+            .iter()
+            .map(|k| (argus_core::crypto::Signer::node_id(k), k.clone()))
+            .collect();
+        if !members.iter().any(|(id, _)| {
+            *id == argus_core::crypto::Signer::node_id(self.proposer.as_ref().expect("proposer"))
+        }) {
+            if let Some(proposer) = self.proposer.clone() {
+                members.push((argus_core::crypto::Signer::node_id(&proposer), proposer));
+            }
+        }
+        // Only adopt a committee when the loop holds keys for every member and
+        // they can reach a quorum; otherwise stay a single proposer.
+        let committee = if members.len() >= 2 {
+            let validators: Vec<argus_consensus::Validator> = members
+                .iter()
+                .map(|(id, _)| argus_consensus::Validator { id: *id, stake: 1 })
+                .collect();
+            Some(argus_consensus::Committee::new(
+                validators,
+                argus_consensus::QUORUM_FRACTION,
+            ))
+        } else {
+            None
+        };
+        let _ = peers;
+        let new_fingerprint: u64 = members
+            .iter()
+            .map(|(id, _)| *id.0.0.first().unwrap_or(&0) as u64)
+            .fold(0u64, |acc, id| acc.wrapping_mul(31).wrapping_add(id));
+        if self.committee_fingerprint == Some(new_fingerprint)
+            && self.committee.is_some() == committee.is_some()
+        {
+            return;
+        }
+        let (verifiers, co_signers) = match committee.as_ref() {
+            Some(_) => {
+                let verifiers: Vec<argus_net::Ed25519Verifier> =
+                    members.iter().map(|(_, s)| s.verifying_key()).collect();
+                let co_signers: Vec<argus_net::Ed25519Signer> =
+                    members.into_iter().map(|(_, s)| s).collect();
+                (verifiers, co_signers)
+            }
+            None => (Vec::new(), Vec::new()),
+        };
+        self.committee = committee;
+        self.verifiers = verifiers;
+        self.co_signers = co_signers;
+        self.committee_fingerprint = Some(new_fingerprint);
     }
 
     /// Run one epoch and finalize its commit from the loop's own economy.
@@ -338,6 +519,7 @@ impl SeedSource {
 
     /// The last committed snapshot, if any, for re-verification or catch-up.
     #[must_use]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn last_commit(&self) -> Option<&argus_core::wire::SnapshotCommit> {
         self.last_commit.as_ref()
     }
@@ -648,6 +830,37 @@ mod tests {
                 .seed_source()
                 .seed_for(Epoch(settlement.epoch().0 + 1))
         );
+    }
+
+    /// The committee builder only forms a committee when it holds keys for a
+    /// quorum-able set: one held key is a single proposer, two or more form a
+    /// committee that includes the proposer.
+    #[test]
+    fn the_held_key_committee_needs_a_quorum_able_set() {
+        let single = vec![argus_net::Ed25519Signer::from_seed(&[1; 32])];
+        let proposer = argus_net::Ed25519Signer::from_seed(&[1; 32]);
+        assert!(
+            ValidatorLoop::committee_for_held_keys(&single, &proposer).is_none(),
+            "one key cannot hold a quorum"
+        );
+
+        let two = vec![
+            argus_net::Ed25519Signer::from_seed(&[1; 32]),
+            argus_net::Ed25519Signer::from_seed(&[2; 32]),
+        ];
+        let built = ValidatorLoop::committee_for_held_keys(&two, &proposer)
+            .expect("two keys form a committee");
+        assert_eq!(built.0.validators.len(), 2, "both held keys are members");
+        // The proposer is among the co-signers (by id).
+        let proposer_id = argus_core::crypto::Signer::node_id(&proposer);
+        assert!(
+            built
+                .2
+                .iter()
+                .any(|s| argus_core::crypto::Signer::node_id(s) == proposer_id)
+        );
+        // The verifier set matches the co-signer set.
+        assert_eq!(built.1.len(), built.2.len());
     }
 
     /// A committing loop settles an epoch and finalizes a BFT commit with a

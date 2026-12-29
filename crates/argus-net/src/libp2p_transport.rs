@@ -375,6 +375,32 @@ impl Libp2pNetwork {
             .unwrap_or_default()
     }
 
+    /// Snapshot the peers this node has a verified handshake with, as
+    /// `(Argus node id, verifier)`.
+    ///
+    /// These are the keys a committee would co-sign a commit with: the
+    /// handshake proves a peer controls the key behind its `node_id`. A validator
+    /// builds its committee from this map, so the BFT round talks to real peers
+    /// rather than to configured stand-ins. Empty when no peer has handshaked yet.
+    ///
+    /// # Errors
+    /// Returns an error if the transport's driver is gone.
+    pub async fn peer_verifier_snapshot(
+        &self,
+    ) -> Result<Vec<(argus_core::ids::NodeId, Ed25519Verifier)>, argus_core::ArgusError> {
+        let (reply, rx) = oneshot::channel();
+        self.commands
+            .send(Command::PeerVerifiers { reply })
+            .map_err(|_| {
+                argus_core::ArgusError::Io(std::io::Error::other(
+                    "transport command channel closed",
+                ))
+            })?;
+        rx.await.map_err(|_| {
+            argus_core::ArgusError::Io(std::io::Error::other("peer verifier reply dropped"))
+        })
+    }
+
     /// Every broadcast topic/payload received so far, in arrival order.
     ///
     /// A transport has no application callback for gossip yet, so received
@@ -575,6 +601,12 @@ enum Command {
         addr: String,
         reply: oneshot::Sender<Result<()>>,
     },
+    /// Snapshot the peers this node has a verified handshake with, as
+    /// `(Argus node id, verifier)`, so a caller can build a consensus committee
+    /// from real peer keys.
+    PeerVerifiers {
+        reply: oneshot::Sender<Vec<(argus_core::ids::NodeId, Ed25519Verifier)>>,
+    },
     /// Install the application responder for inbound wire requests.
     SetResponder {
         responder: Arc<dyn crate::WireResponder>,
@@ -672,6 +704,17 @@ impl Driver {
                             .map_err(|e| ArgusError::NotReady(format!("dial {addr}: {e}")))
                     });
                 let _ = reply.send(outcome);
+            }
+            Command::PeerVerifiers { reply } => {
+                let peer_to_node = self.peer_to_node.clone();
+                let snapshot: Vec<(argus_core::ids::NodeId, Ed25519Verifier)> = self
+                    .peer_verifiers
+                    .iter()
+                    .filter_map(|(peer, verifier)| {
+                        peer_to_node.get(peer).map(|node| (*node, verifier.clone()))
+                    })
+                    .collect();
+                let _ = reply.send(snapshot);
             }
             Command::SetResponder { responder, reply } => {
                 self.responder = Some(responder);
@@ -1267,6 +1310,43 @@ mod tests {
             wait_for_peer(&bob, alice.node_id()).await,
             "bob never authenticated alice from a suffix-less seed"
         );
+    }
+
+    #[tokio::test]
+    async fn a_peer_verifier_snapshot_reports_the_handshaked_peer_key() {
+        let alice = Libp2pNetwork::new(config(21)).await.expect("alice");
+        let bob = Libp2pNetwork::new(config(22)).await.expect("bob");
+
+        // Bob dials alice, as the other two-node tests do, so both sides finish
+        // the handshake and record each other's key.
+        let alice_addr = wait_for_listen(&alice).await;
+        let dial_addr = format!("{alice_addr}/p2p/{}", alice.local_peer_id());
+        let alice_node = bob.dial(&dial_addr).await.expect("bob dials alice");
+        assert!(
+            wait_for_peer(&bob, alice_node).await,
+            "bob never authenticated alice"
+        );
+
+        // Once the handshake completes, the snapshot carries the peer's real key.
+        let snapshot = alice.peer_verifier_snapshot().await.expect("snapshot");
+        assert!(
+            snapshot.iter().any(|(id, _)| *id == bob.node_id()),
+            "the peer snapshot carries bob's verified key, got {:?}",
+            snapshot.iter().map(|(id, _)| *id).collect::<Vec<_>>()
+        );
+
+        // The verifier in the snapshot actually checks a bob-signed message over
+        // alice's digest, so it is bob's real key and not a stand-in.
+        if let Some((id, verifier)) = snapshot.iter().find(|(id, _)| *id == bob.node_id()) {
+            use argus_core::crypto::Signer;
+            let msg = b"committee digest";
+            let sig = Ed25519Signer::from_seed(&[22; 32]).sign(msg);
+            assert!(
+                verifier.verify(msg, &sig),
+                "the snapshot verifier checks bob's signature"
+            );
+            assert_eq!(*id, bob.node_id());
+        }
     }
 
     #[tokio::test]

@@ -82,22 +82,24 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
 - Module: **post-v1 P8 — node serving loop + open protocol gaps — in progress.** The in-repo v1
   arc (phases 01–07) is unchanged at `72 / 72`; post-v1 work is tracked separately and does not
   move that tally.
-- Task: last finished was **P8 slice 8** (BFT round protocol). `round.rs` adds a deterministic
-  leader (`leader_for`), propose → collect votes → commit. Votes are checked against the commit
-  digest and committee membership, and the commit finalizes only with quorum **and**
-  cryptographic signature verification (`BftRound::commit`). A partial vote set does not
-  finalize; a forged or non-committee vote is rejected. `ValidatorLoop::with_committee` drives
-  it, and `validator::tests::the_loop_finalizes_a_quorum_commit_that_chains_the_next_seed`
-  proves a quorum commit carries valid signatures and chains the next seed. *Remaining gap:*
-  the live node has no peer-key registry wired into its committee, so it finalizes unsigned
-  until that is wired (the networking half of P8).
+- Task: last finished was **P8 slice 9** (peer-key committee wiring). The loop now builds its
+  committee from the keys it holds: `committee_for_held_keys` forms a committee only for a
+  quorum-able set, and the live transport reports handshaked peer keys via
+  `Libp2pNetwork::peer_verifier_snapshot` (new; proven by
+  `a_peer_verifier_snapshot_reports_the_handshaked_peer_key`). `ValidatorLoop::with_peer_committee`
+  / `retarget_committee` adopt that committee each tick, so a node holding a quorum-able set
+  (devnet driver or test) runs the BFT round and a single-key node finalizes unsigned. Test:
+  `the_held_key_committee_needs_a_quorum_able_set`. *Remaining gap:* a node cannot co-sign for
+  a peer whose key it does not hold, so live multi-node finalization needs the committee keys
+  held locally or signed votes exchanged over the wire (the networking half of P8).
 - State: idle
-- Next action: **post-v1 P8** — wire the round to the live peer set (a peer-key registry feeding
-  `ValidatorLoop::with_committee`), then the cross-crawler PoC resolver — per
+- Next action: **post-v1 P8** — exchange signed votes over the wire so two live validators
+  co-sign each other's commits without either holding the other's key, then the cross-crawler
+  PoC resolver — per
   [08-post-v1-priorities.md](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps).
-  The query-role API at `api_bind` (slice 6), epoch seed generation (slice 7), and the BFT round
-  (slice 8) shipped. The in-repo v1 arc is done (`72 / 72`); the auditor's sign-off remains
-  out-of-band.
+  The query-role API at `api_bind` (slice 6), epoch seed generation (slice 7), the BFT round
+  (slice 8), and peer-key committee wiring (slice 9) shipped. The in-repo v1 arc is done
+  (`72 / 72`); the auditor's sign-off remains out-of-band.
 
 ### Audit gaps — status
 

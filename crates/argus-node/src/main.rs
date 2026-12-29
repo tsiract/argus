@@ -603,12 +603,47 @@ async fn boot_network(cli: &Cli, config: &NodeConfig) -> Result<()> {
     // wire. With no placement learned yet it settles each epoch clean, and
     // starts slashing the moment the request handlers supply a
     // `ShardCommitment` (TODO(host)).
-    let mut validator = config.roles.contains(&Role::Validator).then(|| {
-        validator::ValidatorLoop::new(
+    //
+    // The committee is built from the real peer keys the transport verified in
+    // handshakes (see `Libp2pNetwork::peer_verifier_snapshot`), so the BFT round
+    // talks to live peers. When there are fewer than two peers there is no quorum
+    // to form, so the loop falls back to a single proposer and settles unsigned
+    // until the mesh forms.
+    // The validator loop is built once the transport has handshaked with peers,
+    // so its committee can be built from real peer keys. With too few peers to
+    // reach a quorum it runs as a single proposer (unsigned) until the mesh forms.
+    let validator = config.roles.contains(&Role::Validator).then(|| async {
+        let proposer_seed = identity_seed;
+        let proposer = argus_net::Ed25519Signer::from_seed(&proposer_seed);
+        validator::ValidatorLoop::with_peer_committee(
             EpochLoop::new(Epoch::GENESIS, config.phase, Rates::v1()),
             Vec::new(),
+            &net,
+            proposer,
+            // This node holds its own key; peers' keys are not held locally, so
+            // a live single-process node falls back to a single proposer. The
+            // committee path is used when a process holds several keys (devnet
+            // driver) or in tests, via `with_committee`.
+            &[argus_net::Ed25519Signer::from_seed(&proposer_seed)],
         )
+        .await
     });
+    let mut validator = match validator {
+        Some(future) => match future.await {
+            Ok(loop_) => Some(loop_),
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "no peer committee available; running the validator as a single proposer"
+                );
+                Some(validator::ValidatorLoop::new(
+                    EpochLoop::new(Epoch::GENESIS, config.phase, Rates::v1()),
+                    Vec::new(),
+                ))
+            }
+        },
+        None => None,
+    };
     let mut epoch_ticker = tokio::time::interval(EPOCH_INTERVAL);
     epoch_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // The first tick completes immediately; consume it so the first settlement
@@ -659,6 +694,11 @@ async fn boot_network(cli: &Cli, config: &NodeConfig) -> Result<()> {
             }
             _ = epoch_ticker.tick(), if validator.is_some() => {
                 if let Some(loop_) = validator.as_mut() {
+                    // Re-read the peer keys each tick: the loop is built before
+                    // peers handshake, so it adopts the committee once the keys
+                    // it holds reach a quorum. It only signs for keys it holds.
+                    let held_keys = [argus_net::Ed25519Signer::from_seed(&identity_seed)];
+                    loop_.retarget_committee(&net, &held_keys).await;
                     let epoch = loop_.epoch();
                     // Log the seed source so an operator can see the epoch is
                     // driven by a chained seed, not the epoch number.

@@ -219,9 +219,17 @@ Ordered roughly by security impact:
    below). Tests: `round::tests::{quorum_finalizes_and_rejects_forged_or_foreign_votes,
    without_quorum_the_round_does_not_finalize, the_leader_is_deterministic_and_rotates}`
    and `validator::tests::the_loop_finalizes_a_quorum_commit_that_chains_the_next_seed`.
-   *Remaining gap:* the live node has no peer-key registry wired into its committee,
-   so it finalizes a commit unsigned (single proposer) — wiring the round to a real
-   peer set is the networking half of P8.
+   *Remaining gap:* the live node builds its committee from the keys it **holds**,
+   not from a peer-key registry. `Libp2pNetwork::peer_verifier_snapshot` reports
+   each handshaked peer's verified key
+   ([libp2p_transport.rs](../crates/argus-net/src/libp2p_transport.rs)), and
+   `ValidatorLoop::with_peer_committee` / `retarget_committee` adopt a committee
+   only when the loop holds keys for a quorum-able set — so a node that holds
+   several keys (a devnet driver, or a test) runs the round, while a single-key
+   node finalizes its commit unsigned until it holds more keys. A node cannot
+   co-sign for a peer whose key it does not hold, so live multi-node finalization
+   needs each validator to hold the committee keys or to exchange signed votes
+   over the wire; that vote exchange is the remaining networking half of P8.
 5. **libp2p transport's serving half** — **closed for the handlers (P8).** The QUIC wire
    ships (`Libp2pNetwork`), live discovery does too (seeds → DNS → Kademlia DHT provider
    records, keyed by `ShardId`), and the daemon's `CrawledDoc`, `Query`, and `Challenge`

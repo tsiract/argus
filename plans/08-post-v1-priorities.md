@@ -255,9 +255,15 @@ flowchart LR
     `EpochLoop::commit`). A partial vote set does not finalize; a forged or non-committee vote
     is rejected. `ValidatorLoop::with_committee` drives it, and
     `validator::tests::the_loop_finalizes_a_quorum_commit_that_chains_the_next_seed` proves a
-    quorum commit carries valid signatures and chains the next seed. *Remaining gap:* the live
-    node has no peer-key registry wired into its committee, so it finalizes unsigned until that
-    is wired (the networking half of P8).
+    quorum commit carries valid signatures and chains the next seed.
+    **Live wiring:** `Libp2pNetwork::peer_verifier_snapshot` reports each handshaked
+    peer's verified key, and `ValidatorLoop::with_peer_committee` /
+    `retarget_committee` adopt a committee built from the keys the loop holds — a
+    node that holds a quorum-able set (devnet driver or test) runs the round, a
+    single-key node finalizes unsigned. *Remaining gap:* a node cannot co-sign for
+    a peer whose key it does not hold, so live multi-node finalization needs the
+    committee keys held locally or signed votes exchanged over the wire — that
+    vote exchange is the networking half of P8.
   - [ ] `argus-crawler` — the **cross-crawler PoC resolver**: the two-crawler disagreement /
     challenge window ([security.md §8.6](../docs/security.md)).
 - **Done when:** a peer over the wire issues a `Query` and gets proof-carrying hits, and a running

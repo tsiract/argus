@@ -227,6 +227,30 @@ pub fn damp_by_stake_and_reputation(
     TrustScores { scores: damped }
 }
 
+/// Rank content hashes by trust damped by hoster stake and reputation, most
+/// authoritative first (`docs/ranking.md` §5–6). This is the order the ranking
+/// path uses when it has the graph plus the per-content stake/reputation; a
+/// cheap Sybil's content sinks below an honest, staked page even when the raw
+/// graph trust is close.
+#[must_use]
+pub fn rank_damped_trust(
+    graph: &TrustGraph,
+    stake: &std::collections::BTreeMap<Hash, f32>,
+    reputation: &std::collections::BTreeMap<Hash, f32>,
+    config: &TrustConfig,
+) -> Vec<Hash> {
+    let damped = graph.rank_damped(config, stake, reputation);
+    let mut order: Vec<(Hash, f32)> = damped.scores.iter().map(|(h, v)| (*h, *v)).collect();
+    // Stable sort by damped trust, descending; ties break on the hash so the
+    // order is deterministic.
+    order.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.0.cmp(&b.0))
+    });
+    order.into_iter().map(|(h, _)| h).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,6 +384,45 @@ mod tests {
                 "full stake/reputation should be identity for {hash}"
             );
         }
+    }
+
+    #[test]
+    fn rank_damped_trust_sinks_a_cheap_sybil_below_an_honest_page() {
+        // The cheap Sybil page gets more raw graph trust than the honest page
+        // (it is linked from everywhere), but it has almost no stake or
+        // reputation, so damping must reorder them.
+        let mut graph = TrustGraph::new();
+        // The cheap Sybil is the hub: many distinct pages link to it, so it has
+        // the highest raw graph trust. The honest page is a leaf pointed to by
+        // one weak node, so it has lower raw trust. No edge runs Sybil → honest,
+        // so the honest page is not boosted by the Sybil's authority.
+        for i in 1..=6 {
+            graph.add_document(h(&format!("hub{i}")), &[h("sybil")]);
+        }
+        graph.add_document(h("weak"), &[h("honest")]);
+        let scores = graph.rank(&TrustConfig::default());
+        assert!(
+            scores.get(&h("sybil")) > scores.get(&h("honest")),
+            "set up so the Sybil has higher raw trust, got sybil={} honest={}",
+            scores.get(&h("sybil")),
+            scores.get(&h("honest"))
+        );
+
+        let (stake, reputation) = stake_rep(&[("honest", 1.0, 1.0), ("sybil", 0.02, 0.05)]);
+        let order = rank_damped_trust(&graph, &stake, &reputation, &TrustConfig::default());
+        // After damping, the honest page ranks above the cheap Sybil.
+        let honest_pos = order
+            .iter()
+            .position(|candidate| *candidate == h("honest"))
+            .expect("honest ranked");
+        let sybil_pos = order
+            .iter()
+            .position(|candidate| *candidate == h("sybil"))
+            .expect("sybil ranked");
+        assert!(
+            honest_pos < sybil_pos,
+            "damped order should put the honest page first: {order:?}"
+        );
     }
 
     #[test]

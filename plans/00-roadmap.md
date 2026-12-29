@@ -189,13 +189,18 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
   a cheap Sybil (low stake + reputation) is damped toward zero, missing entries damp to zero,
   and full stake/reputation is the identity. `make lint`, the workspace suite, and the devnets
   stay green.
+- Slice 22 (this run): **the damped ranking order is exposed.** Added `rank_damped_trust`
+  (`crates/argus-query/src/trust.rs`), which ranks content hashes by trust damped by stake and
+  reputation most-authoritative-first. A test shows a cheap Sybil that has *higher raw* graph
+  trust than an honest page sinking below it after damping — the ranking-path ordering the
+  §6 damping is meant to produce. `make lint`, the workspace suite, and the devnets stay green.
 - State: idle
 - Next action: **beyond P8** — the in-repo priorities plan (P1–P7) and P8 are shipped, the
-  devnets prove the P8 done-when, and the Prometheus format, span tree, OTel export, and
-  stake/reputation damping all ship. What remains is the smaller hardening/research the backlog
-  lists as open: a shared/global crawl frontier (needs a shared coordination backing) and DHT
-  provider-record sizing. The in-repo v1 arc is done (`72 / 72`); the auditor's sign-off
-  remains out-of-band. Per
+  devnets prove the P8 done-when, and the Prometheus format, span tree, OTel export,
+  stake/reputation damping, and the damped rank order all ship. What remains is the smaller
+  hardening/research the backlog lists as open: a shared/global crawl frontier (needs a shared
+  coordination backing) and DHT provider-record sizing. The in-repo v1 arc is done (`72 / 72`);
+  the auditor's sign-off remains out-of-band. Per
   [07-backlog.md](07-backlog.md) and [08-post-v1-priorities.md](08-post-v1-priorities.md).
 
 ### Audit gaps — status

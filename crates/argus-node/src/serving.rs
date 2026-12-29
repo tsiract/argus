@@ -40,6 +40,7 @@ use argus_query::posting_leaf;
 use argus_storage::proofs::answer_storage_challenge;
 
 /// The daemon's request responder: decodes inbound payloads and answers them.
+#[cfg_attr(not(test), allow(dead_code))]
 pub struct DaemonResponder {
     index: Mutex<Indexer>,
     shards: Mutex<BTreeMap<ShardId, MerkleTree>>,
@@ -49,6 +50,7 @@ pub struct DaemonResponder {
 impl DaemonResponder {
     /// Create a responder that answers wire requests as `responder`.
     #[must_use]
+    #[allow(dead_code)]
     pub fn new(responder: NodeId) -> Self {
         Self {
             index: Mutex::new(Indexer::new()),
@@ -71,6 +73,7 @@ impl DaemonResponder {
 
     /// This responder's identity — the Argus id it answers as.
     #[must_use]
+    #[allow(dead_code)]
     pub fn node_id(&self) -> NodeId {
         self.responder
     }
@@ -80,6 +83,7 @@ impl DaemonResponder {
     /// The HTTP query-role API uses it to give an agent the document's URL
     /// and title alongside the wire hit's content hash and score.
     #[must_use]
+    #[allow(dead_code)]
     pub fn index_record(&self, doc_id: &DocId) -> Option<argus_index::DocRecord> {
         let index = self.index.lock().ok()?;
         index.document(doc_id).cloned()
@@ -92,6 +96,7 @@ impl DaemonResponder {
     /// `/search` endpoint and a peer over the wire share one answer path (the
     /// HTTP layer then re-commits the returned hits with a light-client leaf).
     #[must_use]
+    #[allow(dead_code)]
     pub fn answer_query_for(&self, payload: &[u8]) -> Vec<u8> {
         let Ok(query) = serde_json::from_slice::<Query>(payload) else {
             return Vec::new();
@@ -122,6 +127,7 @@ impl DaemonResponder {
 
     /// Number of documents the daemon's index holds.
     #[must_use]
+    #[allow(dead_code)]
     pub fn index_len(&self) -> usize {
         self.index.lock().expect("index lock").len()
     }
@@ -170,6 +176,7 @@ impl DaemonResponder {
     }
 
     /// Answer a decoded `Query` with a proof-carrying [`QueryResponse`].
+    #[allow(dead_code)]
     fn answer_query(&self, request: &WireRequest<'_>, query: &Query) -> Vec<u8> {
         let hits = self.query_hits(query);
         let leaves: Vec<Hash> = hits.iter().map(posting_leaf).collect();
@@ -203,6 +210,7 @@ impl DaemonResponder {
     /// The challenged leaf values and their proofs come from the shard's
     /// tree. A shard the daemon does not hold gets an empty frame — the
     /// verifier records that as a fault.
+    #[allow(dead_code)]
     fn answer_challenge(&self, challenge: &Challenge) -> Vec<u8> {
         let Ok(shards) = self.shards.lock() else {
             return Vec::new();
@@ -215,6 +223,7 @@ impl DaemonResponder {
     }
 
     /// Admit a signed [`CrawledDoc`] offered by the requester.
+    #[allow(dead_code)]
     fn answer_crawled_doc(&self, request: &WireRequest<'_>, doc: &CrawledDoc) -> Vec<u8> {
         // A document is only admitted if the request carries the peer's
         // verified public key; without it the signature cannot be checked.

@@ -94,6 +94,37 @@ pub struct ChallengeResponse {
     pub nonce: u64,
 }
 
+/// A validator's signed vote for one proposal.
+///
+/// The leader broadcasts the proposal (its `digest` and the epoch); each
+/// validator replies with a vote that signs that digest under its own key. The
+/// leader collects votes and finalizes the commit only when quorum of the
+/// committee signs it, so two live validators co-sign each other's commits
+/// without either holding the other's key. The vote is authenticated by the
+/// transport (the sender's handshake key is in `WireRequest::peer_key`) and by
+/// the signature over the digest, so a forged or replayed vote is rejected.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Vote {
+    /// Epoch the vote is for.
+    pub epoch: Epoch,
+    /// Digest of the proposal being voted on.
+    pub digest: Hash,
+    /// The signer's signature over the digest bytes.
+    pub signature: Vec<u8>,
+}
+
+/// The leader's reply to a vote: whether the round has quorum and the finalized
+/// commit (empty when it does not yet, or if the vote was rejected).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct VoteAck {
+    /// The proposal digest this ack is for (echoed so the sender can match it).
+    pub digest: Hash,
+    /// Whether the round now carries quorum.
+    pub ready: bool,
+    /// The finalized commit, present when `ready` and the leader finalized.
+    pub commit: Option<SnapshotCommit>,
+}
+
 /// One opened leaf of a shard Merkle tree.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LeafOpening {

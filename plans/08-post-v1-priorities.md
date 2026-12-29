@@ -260,10 +260,15 @@ flowchart LR
     peer's verified key, and `ValidatorLoop::with_peer_committee` /
     `retarget_committee` adopt a committee built from the keys the loop holds — a
     node that holds a quorum-able set (devnet driver or test) runs the round, a
-    single-key node finalizes unsigned. *Remaining gap:* a node cannot co-sign for
-    a peer whose key it does not hold, so live multi-node finalization needs the
-    committee keys held locally or signed votes exchanged over the wire — that
-    vote exchange is the networking half of P8.
+    single-key node finalizes unsigned. **Shipped (slice 10):** wire types `Vote`/`VoteAck`,
+    a `BftSession`, and a `ConsensusResponder` that validates each vote under the sender's
+    verified peer key, applies it, and acks with quorum state and the finalized commit;
+    `drive_round` drives one epoch over the wire (the leader asks each peer for its signed
+    vote and finalizes with quorum), and `ValidatorLoop::tick_and_commit_wire` wires it into
+    the epoch tick (falling back to the local path without quorum). Live test
+    `the_leader_collects_a_wire_vote_and_finalizes` runs two real `Libp2pNetwork` nodes over
+    QUIC and the leader finalizes a quorum commit that verifies. *Remaining gap:* a real
+    two-node devnet run across two process binaries is the last wire step.
   - [ ] `argus-crawler` — the **cross-crawler PoC resolver**: the two-crawler disagreement /
     challenge window ([security.md §8.6](../docs/security.md)).
 - **Done when:** a peer over the wire issues a `Query` and gets proof-carrying hits, and a running

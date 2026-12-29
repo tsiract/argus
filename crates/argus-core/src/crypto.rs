@@ -17,6 +17,12 @@ use std::fmt;
 pub struct Hash(pub [u8; 32]);
 
 impl Hash {
+    /// The all-zero hash, used as a placeholder for "none".
+    #[must_use]
+    pub const fn zero() -> Self {
+        Self([0u8; 32])
+    }
+
     /// Content-addressed hash of an arbitrary byte slice.
     #[must_use]
     pub fn of(bytes: &[u8]) -> Self {

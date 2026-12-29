@@ -35,6 +35,8 @@
 use argus_consensus::{Committee, EpochLoop, Fault, Settlement};
 use argus_core::Result;
 use argus_core::crypto::{Hash, Signer};
+#[cfg(feature = "libp2p")]
+use argus_core::ids::NodeId;
 use argus_core::time::Epoch;
 use argus_net::PeerNetwork;
 use argus_storage::{PostConfig, PostLoop, ShardCommitment};
@@ -422,6 +424,97 @@ impl ValidatorLoop {
 
         self.seed_source.note_commit(&commit);
         Ok(settlement)
+    }
+
+    /// Settle one epoch over the wire when the network is multi-node.
+    ///
+    /// When the node runs as part of a live committee (more than one member and
+    /// the transport has peers), it runs the signed-vote exchange: the leader
+    /// collects each peer's vote over the wire, verifies it under the peer's
+    /// key, and finalizes a co-signed commit without holding the peer's key.
+    /// Otherwise it falls back to the local co-sign path in [`Self::tick_and_commit`].
+    ///
+    /// This is the live wiring for slice 10: two validators co-sign a commit
+    /// over QUIC without either holding the other's key. The vote exchange is
+    /// proven by the `consensus_serve` live test; this method wires it into the
+    /// epoch tick.
+    #[cfg(feature = "libp2p")]
+    pub async fn tick_and_commit_wire(
+        &mut self,
+        network: &argus_net::Libp2pNetwork,
+    ) -> Result<Settlement> {
+        let Some(committee) = self.committee.clone() else {
+            return self.tick_and_commit(network).await;
+        };
+        // Only use the wire path when there is more than one member and this
+        // node has peers; a single-member committee finalizes locally.
+        if committee.validators.len() < 2 || network.peers().len() < 1 {
+            return self.tick_and_commit(network).await;
+        }
+        let Some(proposer) = self.proposer.clone() else {
+            return self.tick_and_commit(network).await;
+        };
+
+        // Build this epoch's settlement and index (same as the local path).
+        let seed = self.seed_source.seed_for(self.economy.epoch());
+        let settlement = self.tick_with_seed(network, seed).await?;
+        let index = argus_index::EpochIndex::new(
+            settlement.epoch(),
+            argus_index::UpdateMode::BatchAtClose,
+            1,
+        );
+
+        // The peer verifiers: our own key plus every peer's handshake key that
+        // is a committee member. The wire exchange needs each voter's verifier
+        // to check its vote, so take them from the transport snapshot.
+        let mut peer_verifiers: Vec<(NodeId, argus_net::Ed25519Verifier)> = Vec::new();
+        peer_verifiers.push((
+            argus_core::crypto::Signer::node_id(&proposer),
+            proposer.verifying_key(),
+        ));
+        if let Ok(snapshot) = network.peer_verifier_snapshot().await {
+            for (id, verifier) in snapshot {
+                if committee.validators.iter().any(|v| v.id == id)
+                    && !peer_verifiers.iter().any(|(pid, _)| pid == &id)
+                {
+                    peer_verifiers.push((id, verifier));
+                }
+            }
+        }
+
+        // The leader collects votes with the voters' keys from the snapshot.
+        let verifiers: Vec<argus_net::Ed25519Verifier> = committee
+            .validators
+            .iter()
+            .filter_map(|v| {
+                peer_verifiers
+                    .iter()
+                    .find(|(pid, _)| pid == &v.id)
+                    .map(|(_, verifier)| *verifier)
+            })
+            .collect();
+
+        let commit = crate::consensus_serve::drive_round(
+            network,
+            &peer_verifiers,
+            &committee,
+            proposer,
+            verifiers,
+            self.economy.clone(),
+            &index,
+            &settlement,
+        )
+        .await;
+
+        match commit {
+            Some(commit) => {
+                self.seed_source.note_commit(&commit);
+                Ok(settlement)
+            }
+            // No quorum over the wire: fall back to the local path so the
+            // epoch still settles (honestly, unsigned or with held keys).
+            None => self.tick_and_commit(network).await,
+        }
     }
 
     /// Run one epoch with an explicit seed, without advancing the seed source.

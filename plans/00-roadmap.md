@@ -82,24 +82,28 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
 - Module: **post-v1 P8 — node serving loop + open protocol gaps — in progress.** The in-repo v1
   arc (phases 01–07) is unchanged at `72 / 72`; post-v1 work is tracked separately and does not
   move that tally.
-- Task: last finished was **P8 slice 9** (peer-key committee wiring). The loop now builds its
-  committee from the keys it holds: `committee_for_held_keys` forms a committee only for a
-  quorum-able set, and the live transport reports handshaked peer keys via
-  `Libp2pNetwork::peer_verifier_snapshot` (new; proven by
-  `a_peer_verifier_snapshot_reports_the_handshaked_peer_key`). `ValidatorLoop::with_peer_committee`
-  / `retarget_committee` adopt that committee each tick, so a node holding a quorum-able set
-  (devnet driver or test) runs the BFT round and a single-key node finalizes unsigned. Test:
-  `the_held_key_committee_needs_a_quorum_able_set`. *Remaining gap:* a node cannot co-sign for
-  a peer whose key it does not hold, so live multi-node finalization needs the committee keys
-  held locally or signed votes exchanged over the wire (the networking half of P8).
+- Task: last finished was **P8 slice 10** (signed vote exchange over the wire). The loop now
+  exchanges signed votes so two live validators co-sign without either holding the other's
+  key: wire types `Vote`/`VoteAck` in `wire.rs`, a `BftSession` (propose/receive/finalize)
+  in `round.rs`, and a `ConsensusResponder` in `consensus_serve.rs` that validates each vote
+  under the sender's verified peer key, applies it, and acks with quorum state and the
+  finalized commit. `drive_round` drives one epoch over the wire (the leader asks each peer
+  for its signed vote and finalizes with quorum), and `ValidatorLoop::tick_and_commit_wire`
+  wires it into the epoch tick (falling back to the local path without quorum). Live test:
+  `the_leader_collects_a_wire_vote_and_finalizes` runs two real `Libp2pNetwork` nodes over
+  QUIC, the leader collects the follower's vote, and the resulting commit carries quorum and
+  verifies against the committee. Test: `the_leader_applies_a_wire_vote_and_finalizes`
+  (wire responder applies a vote and finalizes, rejects a forged one). *Remaining gap:* the
+  driver is proven in-process and wired into the tick; a multi-process devnet shell that runs
+  two real node binaries in one epoch is the next step, and the cross-crawler PoC resolver.
 - State: idle
-- Next action: **post-v1 P8** — exchange signed votes over the wire so two live validators
-  co-sign each other's commits without either holding the other's key, then the cross-crawler
-  PoC resolver — per
+- Next action: **post-v1 P8** — run a real two-node devnet end to end (drive the tick on both
+  binaries in one epoch) to confirm the wire exchange outside the in-process live test, then
+  the cross-crawler PoC resolver — per
   [08-post-v1-priorities.md](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps).
   The query-role API at `api_bind` (slice 6), epoch seed generation (slice 7), the BFT round
-  (slice 8), and peer-key committee wiring (slice 9) shipped. The in-repo v1 arc is done
-  (`72 / 72`); the auditor's sign-off remains out-of-band.
+  (slice 8), peer-key committee wiring (slice 9), and the signed vote exchange (slice 10)
+  shipped. The in-repo v1 arc is done (`72 / 72`); the auditor's sign-off remains out-of-band.
 
 ### Audit gaps — status
 
@@ -119,8 +123,10 @@ The post-audit review surfaced four gaps; none is a missing module task:
   query-role HTTP API at `api_bind` (slice 6), epoch seed generation (slice
   7: the loop's `SeedSource` chains each epoch from the prior commit's digest), and the BFT
   round (slice 8: propose/vote/commit in `round.rs`, finalizing with quorum plus cryptographic
-  signature checks; the live node still finalizes unsigned until its peer set is wired).
-  What remains for P8 is wiring the round to the live peer set and the cross-crawler PoC
+  signature checks), and peer-key committee wiring (slice 9). Slice 10 ships the signed vote
+  exchange over the wire (`Vote`/`VoteAck`, `BftSession`, the `ConsensusResponder`, and
+  `drive_round`), so two live validators co-sign a commit without holding each other's key;
+  a real two-node devnet run is the last wire step. What remains is the cross-crawler PoC
   resolver —
   [08 · P8](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps)
   ([plans/08-post-v1-priorities.md](08-post-v1-priorities.md), P1–P7 shipped).

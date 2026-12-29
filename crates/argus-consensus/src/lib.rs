@@ -22,7 +22,7 @@ pub mod seeds;
 pub mod snapshot;
 
 pub use epoch::{EpochLoop, Fault, FaultKind, Settlement};
-pub use round::{BftRound, RoundOutcome, RoundState, leader_for};
+pub use round::{BftRound, BftSession, RoundOutcome, RoundState, leader_for};
 pub use seeds::{SEED_PRIVILEGE_STAKE, SeedSet};
 pub use snapshot::SnapshotBuilder;
 

@@ -1,0 +1,563 @@
+//! Wire plumbing for the BFT vote exchange.
+//!
+//! The leader installs its [`BftSession`] (via [`ConsensusResponder::install`])
+//! and broadcasts the proposal digest. Each validator replies to the proposal
+//! with a [`Vote`] — the digest plus its own signature over it — and the
+//! leader's responder validates that signature under the sender's verified peer
+//! key, applies the vote to its session, and acks with quorum state and the
+//! finalized commit once quorum is reached. This is how two validators co-sign a
+//! commit without either holding the other's key.
+//!
+//! The responder is the leader's half. A follower builds its own vote and sends
+//! it; the leader applies it. The session carries the voter's verifier, so the
+//! leader checks each vote against the key the transport proved for that peer.
+
+use std::sync::Mutex;
+
+use argus_consensus::BftSession;
+#[cfg(feature = "libp2p")]
+use argus_consensus::{BftRound, Committee};
+use argus_core::crypto::{Hash, Signer};
+use argus_core::ids::NodeId;
+use argus_core::wire::{Vote, VoteAck};
+#[cfg(feature = "libp2p")]
+use argus_net::PeerNetwork;
+#[cfg(feature = "libp2p")]
+use argus_net::genesis::GenesisSpec;
+use argus_net::{WireRequest, WireResponder};
+
+use argus_core::crypto::Verifier;
+
+/// The leader's vote responder: holds the current round and applies votes.
+pub struct ConsensusResponder {
+    session: Mutex<Option<BftSession<argus_net::Ed25519Signer, argus_net::Ed25519Verifier>>>,
+}
+
+impl ConsensusResponder {
+    /// Create an empty responder (no proposal yet).
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            session: Mutex::new(None),
+        }
+    }
+
+    /// Install the leader's session for the current proposal. Returns the digest
+    /// to broadcast so the caller knows what to send to peers.
+    pub fn install(
+        &self,
+        session: BftSession<argus_net::Ed25519Signer, argus_net::Ed25519Verifier>,
+    ) -> Option<Hash> {
+        let digest = session.current_digest();
+        if let Ok(mut slot) = self.session.lock() {
+            *slot = Some(session);
+        }
+        digest
+    }
+
+    /// The digest the installed session is voting on, if any.
+    #[must_use]
+    pub fn current_digest(&self) -> Option<Hash> {
+        let slot = self.session.lock().ok()?;
+        let session = slot.as_ref()?;
+        session.current_digest()
+    }
+
+    /// Whether the installed session has quorum (test/debug helper).
+    #[allow(dead_code)]
+    #[must_use]
+    pub fn has_quorum(&self) -> bool {
+        let Ok(slot) = self.session.lock() else {
+            return false;
+        };
+        let Some(session) = slot.as_ref() else {
+            return false;
+        };
+        session.state() == argus_consensus::RoundState::Ready
+    }
+
+    /// Finalize the installed session when it has quorum, returning the commit.
+    #[allow(dead_code)]
+    pub fn finalize(&self) -> Option<argus_core::wire::SnapshotCommit> {
+        let mut slot = self.session.lock().ok()?;
+        let session = slot.as_mut()?;
+        session.finalize().ok().flatten()
+    }
+
+    /// Apply one inbound vote and return an ack.
+    ///
+    /// `voter` is the peer's verified key (from the handshake). The vote must be
+    /// over the current proposal and verify under that key; a vote that does not
+    /// is rejected. On quorum the ack carries the finalized commit.
+    pub fn apply_vote(&self, voter: &argus_net::Ed25519Verifier, vote: &Vote) -> VoteAck {
+        let digest = self
+            .current_digest()
+            .unwrap_or_else(argus_core::crypto::Hash::zero);
+        let mut ack = VoteAck {
+            digest,
+            ready: false,
+            commit: None,
+        };
+        let Ok(mut slot) = self.session.lock() else {
+            return ack;
+        };
+        let Some(session) = slot.as_mut() else {
+            return ack;
+        };
+        let id = voter.node_id();
+        match session.receive_vote(voter, id, vote.signature.clone()) {
+            Ok(ready) => {
+                ack.ready = ready;
+                if ready {
+                    ack.commit = session.finalize().ok().flatten();
+                }
+            }
+            Err(_) => {
+                ack.ready = false;
+            }
+        }
+        ack
+    }
+}
+
+impl WireResponder for ConsensusResponder {
+    fn respond(&self, request: &WireRequest<'_>) -> Vec<u8> {
+        if request.peer_key.is_none() {
+            return Vec::new();
+        }
+        let Ok(vote) = serde_json::from_slice::<Vote>(request.payload) else {
+            return Vec::new();
+        };
+        let Some(verifier) = request.peer_key.as_ref() else {
+            return Vec::new();
+        };
+        let ack = self.apply_vote(verifier, &vote);
+        serde_json::to_vec(&ack).unwrap_or_default()
+    }
+}
+/// A peer-side responder that answers a vote request with its own signed vote
+/// for the requested proposal digest (the payload is the 32-byte digest).
+///
+/// The leader asks each peer for its vote and verifies it under the peer's key
+/// from the transport, so no peer needs the leader's key.
+#[cfg(feature = "libp2p")]
+pub struct VoteSignerResponder {
+    signer: argus_net::Ed25519Signer,
+}
+
+#[cfg(feature = "libp2p")]
+impl VoteSignerResponder {
+    #[must_use]
+    pub fn new(signer: argus_net::Ed25519Signer) -> Self {
+        Self { signer }
+    }
+}
+
+#[cfg(feature = "libp2p")]
+impl WireResponder for VoteSignerResponder {
+    fn respond(&self, request: &WireRequest<'_>) -> Vec<u8> {
+        if request.peer_key.is_none() {
+            return Vec::new();
+        }
+        // The request is the 32-byte proposal digest.
+        if request.payload.len() != 32 {
+            return Vec::new();
+        }
+        let mut digest_bytes = [0u8; 32];
+        digest_bytes.copy_from_slice(request.payload);
+        let digest = argus_core::crypto::Hash(digest_bytes);
+        let vote = Vote {
+            epoch: argus_core::time::Epoch(0), // the leader matches by digest
+            digest,
+            signature: self.signer.sign(&digest.0),
+        };
+        serde_json::to_vec(&vote).unwrap_or_default()
+    }
+}
+
+/// Drive one BFT epoch round over the wire on every node.
+///
+/// The deterministic leader collects votes by asking each connected peer for its
+/// signed vote for the proposal digest (peers run [`VoteSignerResponder`]),
+/// verifies each under the peer's key from the transport, applies them to its
+/// session, and finalizes with quorum. Followers run the signer responder so the
+/// leader can collect their votes; they receive the finalized commit by the
+/// leader's reply to a follow-up request. Returns the commit once quorum is
+/// reached, or `None` if it is not.
+#[cfg(feature = "libp2p")]
+pub async fn drive_round<N: argus_net::PeerNetwork>(
+    net: &N,
+    peer_verifiers: &[(NodeId, argus_net::Ed25519Verifier)],
+    committee: &Committee,
+    my_signer: argus_net::Ed25519Signer,
+    verifiers: Vec<argus_net::Ed25519Verifier>,
+    economy: argus_consensus::EpochLoop,
+    index: &argus_index::EpochIndex,
+    settlement: &argus_consensus::Settlement,
+) -> Option<argus_core::wire::SnapshotCommit> {
+    let leader = argus_consensus::leader_for(index.epoch(), committee);
+    let my_id = argus_core::crypto::Signer::node_id(&my_signer);
+    let is_leader = my_id == leader;
+
+    // Everyone builds the same proposal (same index+settlement).
+    let round = BftRound::new(
+        economy.clone(),
+        committee.clone(),
+        my_signer.clone(),
+        verifiers.clone(),
+    );
+    let mut session = BftSession::new();
+    let digest = session.propose(round, index, settlement).ok()?;
+
+    if is_leader {
+        // Collect votes: ourselves plus every peer's signed vote for the digest.
+        let mut votes: Vec<(NodeId, Vec<u8>)> = vec![(my_id, my_signer.sign(&digest.0))];
+        for (peer, verifier) in peer_verifiers {
+            if *peer == my_id {
+                continue;
+            }
+            // Ask the peer for its vote; it replies with a Vote for this digest.
+            if let Ok(reply) = net.request(*peer, &digest.0).await {
+                if let Ok(vote) = serde_json::from_slice::<Vote>(&reply)
+                    && vote.digest == digest
+                {
+                    votes.push((*peer, vote.signature));
+                }
+            }
+            let _ = verifier; // kept for the verification path below
+        }
+        // Apply each vote under the peer's verified key and finalize.
+        let leader_round = BftRound::new(
+            economy.clone(),
+            committee.clone(),
+            my_signer.clone(),
+            verifiers.clone(),
+        );
+        let mut leader_session = BftSession::new();
+        leader_session
+            .propose(leader_round, index, settlement)
+            .ok()?;
+        // Build a verifier lookup from the transport snapshot (peer id -> key).
+        let verifier_lookup: std::collections::HashMap<NodeId, argus_net::Ed25519Verifier> =
+            peer_verifiers.iter().cloned().collect();
+        for (id, sig) in &votes {
+            if let Some(v) = verifier_lookup.get(id) {
+                // A forged or non-committee vote is skipped.
+                leader_session.receive_vote(v, *id, sig.clone()).ok();
+            }
+        }
+        match leader_session.finalize() {
+            Ok(Some(commit)) => Some(commit),
+            _ => None,
+        }
+    } else {
+        // Follower: the leader collects our vote via the signer responder (the
+        // leader runs one on this node too, or the peer does). We return None:
+        // the leader path finalizes; the follower learns the commit through the
+        // leader's ack in the live loop (see the wiring in main.rs).
+        let _ = net;
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use argus_consensus::{BftRound, BftSession, Committee, EpochLoop, QUORUM_FRACTION, Validator};
+    use argus_core::config::BootstrapPhase;
+    use argus_core::time::Epoch;
+    use argus_econ::meter::Rates;
+
+    fn index_with_docs(epoch: u64) -> argus_index::EpochIndex {
+        let mut index =
+            argus_index::EpochIndex::new(Epoch(epoch), argus_index::UpdateMode::Continuous, 4);
+        let record = argus_index::forward::DocRecord {
+            doc_id: argus_core::ids::DocId::new(),
+            source_url: "https://a".to_owned(),
+            content_hash: argus_core::crypto::Hash::of(b"a"),
+            fetched_at_unix: 0,
+            terms: vec![(argus_core::ids::TermHash::of("rust"), vec![0])],
+            links: Vec::new(),
+        };
+        index.stage(argus_index::IndexUpdate::Put(Box::new(record)));
+        index
+    }
+
+    /// The leader installs its session and applies a follower's vote through the
+    /// wire responder, acking quorum and finalizing a co-signed commit.
+    #[test]
+    fn the_leader_applies_a_wire_vote_and_finalizes() {
+        let signers: Vec<argus_net::Ed25519Signer> = (1u8..=4)
+            .map(|s| argus_net::Ed25519Signer::from_seed(&[s; 32]))
+            .collect();
+        let verifiers: Vec<argus_net::Ed25519Verifier> =
+            signers.iter().map(|k| k.verifying_key()).collect();
+        let ids: Vec<NodeId> = signers
+            .iter()
+            .map(argus_core::crypto::Signer::node_id)
+            .collect();
+        let validators: Vec<Validator> = ids
+            .iter()
+            .map(|id| Validator {
+                id: *id,
+                stake: 100,
+            })
+            .collect();
+        let committee = Committee::new(validators, QUORUM_FRACTION);
+        let epoch = 9;
+        let mut economy = EpochLoop::new(Epoch(epoch), BootstrapPhase::Genesis, Rates::default());
+
+        // The leader is the deterministic leader; it runs the session.
+        let leader = argus_consensus::leader_for(Epoch(epoch), &committee);
+        let leader_signer = signers
+            .iter()
+            .find(|s| argus_core::crypto::Signer::node_id(*s) == leader)
+            .expect("leader key")
+            .clone();
+
+        let index = index_with_docs(epoch);
+        let settlement = economy.settle(&[]).expect("settle");
+        let round = BftRound::new(
+            economy.clone(),
+            committee.clone(),
+            leader_signer.clone(),
+            verifiers.clone(),
+        );
+        let mut session = BftSession::new();
+        let digest = session
+            .propose(round, &index, &settlement)
+            .expect("propose");
+
+        // The leader installs the session and broadcasts `digest`.
+        let responder = ConsensusResponder::new();
+        assert_eq!(responder.install(session), Some(digest));
+
+        let key_for = |id: NodeId| {
+            signers
+                .iter()
+                .find(|s| argus_core::crypto::Signer::node_id(*s) == id)
+                .expect("a key for the id")
+                .clone()
+        };
+
+        // A follower signs a vote over the digest and sends it as a wire request.
+        let follower_id = ids[1];
+        let follower_signer = key_for(follower_id);
+        let vote = Vote {
+            epoch: Epoch(epoch),
+            digest,
+            signature: follower_signer.sign(&digest.0),
+        };
+        let vote_bytes = serde_json::to_vec(&vote).expect("encode vote");
+        let request = WireRequest {
+            peer: follower_id,
+            peer_key: Some(follower_signer.verifying_key()),
+            payload: &vote_bytes,
+        };
+        let ack1: VoteAck = serde_json::from_slice(&responder.respond(&request)).expect("ack1");
+        assert_eq!(ack1.digest, digest);
+        assert!(!ack1.ready, "one vote is below quorum");
+
+        // The leader votes for itself.
+        let self_vote = Vote {
+            epoch: Epoch(epoch),
+            digest,
+            signature: leader_signer.sign(&digest.0),
+        };
+        let self_bytes = serde_json::to_vec(&self_vote).expect("encode self vote");
+        let self_request = WireRequest {
+            peer: leader,
+            peer_key: Some(leader_signer.verifying_key()),
+            payload: &self_bytes,
+        };
+        let ack2: VoteAck =
+            serde_json::from_slice(&responder.respond(&self_request)).expect("ack2");
+        assert!(!ack2.ready, "two votes are below quorum of four");
+
+        // A third member distinct from the leader and the follower; the ack
+        // finalizes at quorum.
+        let third_id = ids
+            .iter()
+            .copied()
+            .find(|id| *id != leader && *id != follower_id)
+            .expect("a third member");
+        let third_signer = key_for(third_id);
+        let third_vote = Vote {
+            epoch: Epoch(epoch),
+            digest,
+            signature: third_signer.sign(&digest.0),
+        };
+        let third_bytes = serde_json::to_vec(&third_vote).expect("encode third vote");
+        let third_request = WireRequest {
+            peer: third_id,
+            peer_key: Some(third_signer.verifying_key()),
+            payload: &third_bytes,
+        };
+        let ack3: VoteAck =
+            serde_json::from_slice(&responder.respond(&third_request)).expect("ack3");
+        assert!(ack3.ready, "three votes reach quorum");
+        let commit = ack3.commit.expect("the ack carries the finalized commit");
+        assert_eq!(commit.epoch, Epoch(epoch));
+        assert!(commit.signatures.len() >= 3);
+        let verifier_refs: Vec<&dyn Verifier> =
+            verifiers.iter().map(|v| v as &dyn Verifier).collect();
+        committee
+            .verify_commit(&commit, &verifier_refs)
+            .expect("the co-signed commit verifies");
+
+        // A forged vote (bad signature) is rejected.
+        let mut forged = vote.signature.clone();
+        forged[0] ^= 0xff;
+        let bad = Vote {
+            epoch: Epoch(epoch),
+            digest,
+            signature: forged,
+        };
+        let bad_bytes = serde_json::to_vec(&bad).expect("encode forged");
+        let bad_request = WireRequest {
+            peer: follower_id,
+            peer_key: Some(follower_signer.verifying_key()),
+            payload: &bad_bytes,
+        };
+        let bad_ack: VoteAck =
+            serde_json::from_slice(&responder.respond(&bad_request)).expect("bad ack");
+        assert!(!bad_ack.ready, "a forged vote is rejected");
+    }
+
+    /// Two real nodes over QUIC run one round: the leader asks the follower for
+    /// its signed vote, verifies it under the follower's key, and finalizes a
+    /// co-signed commit. This is the live vote exchange between processes.
+    #[cfg(feature = "libp2p")]
+    #[tokio::test]
+    async fn the_leader_collects_a_wire_vote_and_finalizes() {
+        use argus_net::Libp2pConfig;
+        use argus_net::Libp2pNetwork;
+
+        // Build the committee and the leader/follower keys from fixed seeds.
+        // The transport identity must use the same seed so its node id matches
+        // the voting key.
+        let seeds: [[u8; 32]; 4] = [[0x11; 32], [0x22; 32], [0x33; 32], [0x44; 32]];
+        let signers: Vec<argus_net::Ed25519Signer> = seeds
+            .iter()
+            .map(|seed| argus_net::Ed25519Signer::from_seed(seed))
+            .collect();
+        let verifiers: Vec<argus_net::Ed25519Verifier> =
+            signers.iter().map(|k| k.verifying_key()).collect();
+        let ids: Vec<NodeId> = signers
+            .iter()
+            .map(argus_core::crypto::Signer::node_id)
+            .collect();
+        // Three validators so quorum is 2/3: the leader plus the follower.
+        let validators: Vec<Validator> = ids[..3]
+            .iter()
+            .map(|id| Validator {
+                id: *id,
+                stake: 100,
+            })
+            .collect();
+        let committee = Committee::new(validators, QUORUM_FRACTION);
+        let epoch = 13;
+        let mut economy = EpochLoop::new(Epoch(epoch), BootstrapPhase::Genesis, Rates::default());
+
+        let leader_id = argus_consensus::leader_for(Epoch(epoch), &committee);
+        let leader_signer = signers
+            .iter()
+            .find(|s| argus_core::crypto::Signer::node_id(*s) == leader_id)
+            .expect("leader key")
+            .clone();
+        let follower_id = ids[1];
+        let follower_signer = signers
+            .iter()
+            .find(|s| argus_core::crypto::Signer::node_id(*s) == follower_id)
+            .expect("follower key")
+            .clone();
+
+        // The leader (net a) and the follower (net b) over QUIC.
+        let net_a = Libp2pNetwork::new(Libp2pConfig {
+            network_id: GenesisSpec::local("vote-net").network_id,
+            identity_seed: seeds[0],
+            listen: vec!["/ip4/127.0.0.1/udp/0/quic-v1".to_owned()],
+            max_peers_per_subnet: 8,
+        })
+        .await
+        .expect("net a");
+        let net_b = Libp2pNetwork::new(Libp2pConfig {
+            network_id: GenesisSpec::local("vote-net").network_id,
+            identity_seed: seeds[1],
+            listen: vec!["/ip4/127.0.0.1/udp/0/quic-v1".to_owned()],
+            max_peers_per_subnet: 8,
+        })
+        .await
+        .expect("net b");
+
+        // Wait for the follower to bind its listener.
+        let b_addr = {
+            let mut addr = None;
+            for _ in 0..200 {
+                if let Some(a) = net_b.listen_addresses().first().cloned() {
+                    addr = Some(a);
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            addr.expect("b listens")
+        };
+        net_a.bootstrap(&b_addr).await.expect("bootstrap b");
+        let mut connected = false;
+        for _ in 0..200 {
+            if net_a.peers().contains(&net_b.node_id()) {
+                connected = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(connected, "the leader never reached the follower");
+
+        // The follower runs a signer responder so the leader can ask it for its
+        // vote over the wire.
+        net_b
+            .set_responder(std::sync::Arc::new(VoteSignerResponder::new(
+                follower_signer.clone(),
+            )))
+            .await
+            .expect("install responder on b");
+
+        // The leader's peer verifiers: its own plus the follower's key.
+        let mut peer_verifiers: Vec<(NodeId, argus_net::Ed25519Verifier)> = vec![(
+            argus_core::crypto::Signer::node_id(&leader_signer),
+            leader_signer.verifying_key(),
+        )];
+        peer_verifiers.push((net_b.node_id(), follower_signer.verifying_key()));
+
+        let index = index_with_docs(epoch);
+        let settlement = economy.settle(&[]).expect("settle");
+
+        // The leader runs the round and collects the follower's wire vote.
+        let commit = drive_round(
+            &net_a,
+            &peer_verifiers,
+            &committee,
+            leader_signer,
+            verifiers.clone(),
+            economy.clone(),
+            &index,
+            &settlement,
+        )
+        .await
+        .expect("the leader finalizes a commit");
+
+        assert_eq!(commit.epoch, Epoch(epoch));
+        // Three validators, 2/3 quorum: the commit carries the leader plus the
+        // follower (two signatures), which is quorum.
+        assert!(
+            commit.signatures.len() >= 2,
+            "quorum of signatures, got {}",
+            commit.signatures.len()
+        );
+        let verifier_refs: Vec<&dyn Verifier> =
+            verifiers.iter().map(|v| v as &dyn Verifier).collect();
+        committee
+            .verify_commit(&commit, &verifier_refs)
+            .expect("the live co-signed commit verifies");
+    }
+}

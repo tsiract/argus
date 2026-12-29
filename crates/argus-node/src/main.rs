@@ -38,6 +38,7 @@ mod api;
 // proof-carrying hits), and `Challenge` requests (open the challenged shard
 // leaves to prove storage).
 #[cfg(any(feature = "libp2p", test))]
+mod consensus_serve;
 mod serving;
 
 /// Command-line surface for the node daemon.
@@ -708,7 +709,9 @@ async fn boot_network(cli: &Cli, config: &NodeConfig) -> Result<()> {
                         commit_chain = seed_source.has_commit(),
                         "epoch ticking"
                     );
-                    let settled = loop_.tick_and_commit(&net).await;
+                    // Slice 10: run the signed-vote exchange over the wire when
+                    // the network is multi-node; fall back to the local path.
+                    let settled = loop_.tick_and_commit_wire(&net).await;
                     match settled {
                         Ok(settlement) => tracing::info!(
                             epoch = epoch.0,

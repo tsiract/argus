@@ -82,28 +82,32 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
 - Module: **post-v1 P8 — node serving loop + open protocol gaps — in progress.** The in-repo v1
   arc (phases 01–07) is unchanged at `72 / 72`; post-v1 work is tracked separately and does not
   move that tally.
-- Task: last finished was **P8 slice 10** (signed vote exchange over the wire). The loop now
-  exchanges signed votes so two live validators co-sign without either holding the other's
-  key: wire types `Vote`/`VoteAck` in `wire.rs`, a `BftSession` (propose/receive/finalize)
-  in `round.rs`, and a `ConsensusResponder` in `consensus_serve.rs` that validates each vote
-  under the sender's verified peer key, applies it, and acks with quorum state and the
-  finalized commit. `drive_round` drives one epoch over the wire (the leader asks each peer
-  for its signed vote and finalizes with quorum), and `ValidatorLoop::tick_and_commit_wire`
-  wires it into the epoch tick (falling back to the local path without quorum). Live test:
-  `the_leader_collects_a_wire_vote_and_finalizes` runs two real `Libp2pNetwork` nodes over
-  QUIC, the leader collects the follower's vote, and the resulting commit carries quorum and
-  verifies against the committee. Test: `the_leader_applies_a_wire_vote_and_finalizes`
-  (wire responder applies a vote and finalizes, rejects a forged one). A real two-process
-  devnet (`scripts/devnet-validators.sh`, `make devnet-validators`) runs two `argus-node`
-  binaries on distinct ports; the leader collects the follower's signed vote and both nodes
-  finalize a quorum commit (proven: both report finalized ticks). *Remaining gap:* the
-  cross-crawler PoC resolver.
+- Task: last finished was **P8 slice 11** (cross-crawler PoC disagreement resolver), after
+  slice 10 (signed vote exchange over the wire). Slice 10: two live validators co-sign without
+  either holding the other's key — `Vote`/`VoteAck` in `wire.rs`, a `BftSession` in
+  `round.rs`, a `ConsensusResponder` in `consensus_serve.rs`, and `drive_round` wired into
+  `ValidatorLoop::tick_and_commit_wire`; proven by a live two-process devnet
+  (`scripts/devnet-validators.sh`) where both nodes finalize quorum commits. Slice 11: the
+  cross-crawler PoC disagreement resolver now ships in `argus-crawler::poc` alongside the
+  signature half (`Indexer::admit`). Given two `CrawledDoc`s for one URL that disagree on
+  `content_hash`, `resolve_disagreement` re-fetches and returns `Resolved { honest, faulty }`
+  when the re-fetch matches one side (a provable fault — slash the faulty, reward the honest),
+  `Pending` inside the challenge window, and `Unresolved` when the window closes without proof
+  (so only proven faults are slashable). Tests: `two_crawlers_of_the_same_page_are_consistent`,
+  `a_refetch_matching_one_side_resolves_the_other_as_faulty`,
+  `a_disagreement_inside_the_window_is_pending`,
+  `a_disagreement_after_the_window_without_proof_is_unresolved`,
+  `a_refetch_matching_neither_side_is_pending` (all pass). *Remaining gap:* wiring the resolver
+  into a live two-crawler exchange with a real re-fetch and slashing (the resolver is proven
+  in-process; the live wiring is the next slice).
 - State: idle
-- Next action: **post-v1 P8** — the cross-crawler PoC resolver — per
+- Next action: **post-v1 P8** — wire the cross-crawler resolver into a live two-crawler
+  exchange (a real re-fetch and the slash path) — per
   [08-post-v1-priorities.md](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps).
   The query-role API at `api_bind` (slice 6), epoch seed generation (slice 7), the BFT round
-  (slice 8), peer-key committee wiring (slice 9), and the signed vote exchange (slice 10)
-  shipped. The in-repo v1 arc is done (`72 / 72`); the auditor's sign-off remains out-of-band.
+  (slice 8), peer-key committee wiring (slice 9), the signed vote exchange (slice 10), and
+  the cross-crawler PoC resolver (slice 11) shipped. The in-repo v1 arc is done (`72 / 72`);
+  the auditor's sign-off remains out-of-band.
 
 ### Audit gaps — status
 

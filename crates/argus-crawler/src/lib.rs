@@ -44,8 +44,8 @@ pub use feed::{
 pub use meta::{FeedKindHint, FeedLink, PageMeta, Robots};
 pub use normalize::normalize_terms;
 pub use poc::{
-    Admission, CANONICALIZATION_VERSION, Indexer, canonical_hash, canonicalize, sign_doc,
-    signing_payload,
+    Admission, CANONICALIZATION_VERSION, Disagreement, Indexer, canonical_hash, canonicalize,
+    resolve_disagreement, sign_doc, signing_payload,
 };
 pub use robots::RobotsTxt;
 pub use text::visible_text;

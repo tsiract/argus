@@ -270,8 +270,15 @@ flowchart LR
     QUIC and the leader finalizes a quorum commit that verifies. A real two-process devnet
     (`scripts/devnet-validators.sh`) runs two `argus-node` binaries and both finalize a quorum
     commit via the wire vote exchange (proven: both report finalized ticks).
-  - [ ] `argus-crawler` — the **cross-crawler PoC resolver**: the two-crawler disagreement /
-    challenge window ([security.md §8.6](../docs/security.md)).
+  - [x] `argus-crawler` — the **cross-crawler PoC resolver**: the two-crawler disagreement /
+    challenge window ([security.md §8.6](../docs/security.md)). **Shipped (slice 11):**
+    [`resolve_disagreement`](../crates/argus-crawler/src/poc.rs) takes two `CrawledDoc`s for one
+    URL, re-fetches, and returns `Resolved { honest, faulty }` (a provable fault — slash the
+    faulty, reward the honest), `Pending` inside the challenge window, or `Unresolved` when the
+    window closes without proof (so only proven faults are slashable). Five tests pass, covering
+    consistent pages, a re-fetch that proves one side faulty, pending inside the window, and
+    unresolved after the window. (Wiring it into a live two-crawler exchange with a real re-fetch
+    and the slash call is the remaining slice.)
 - **Done when:** a peer over the wire issues a `Query` and gets proof-carrying hits, and a running
   node detects a PoSt fault and settles a slash — with the commit signatures cryptographically
   checked.

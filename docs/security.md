@@ -121,8 +121,12 @@ Every proof pairs with a penalty ("proof ⇒ penalty"). Faults currently *detect
   `postings_root` ([lib.rs](../crates/argus-query/src/lib.rs)).
 - **PoC** — the *signature* half is shipped: [`Indexer::admit`](../crates/argus-crawler/src/poc.rs)
   rejects a `CrawledDoc` whose signature fails against its declared crawler, and dedups by
-  content hash (tested). The *cross-crawler disagreement* resolver (two crawlers, one page, a
-  challenge window) is **spec only** ([proof-of-crawl.md](protocols/proof-of-crawl.md)).
+  content hash (tested). The *cross-crawler disagreement* resolver is shipped too:
+  [`resolve_disagreement`](../crates/argus-crawler/src/poc.rs) takes two crawlers' documents for
+  one URL, re-fetches, and returns a provable fault when the re-fetch matches one side, a pending
+  disagreement inside the challenge window, or an unresolved one when the window closes without
+  proof (so only proven faults are slashable — tested). See
+  [proof-of-crawl.md](protocols/proof-of-crawl.md).
 
 All of these reduce to hash/Merkle/signature checks — objectively checkable, so no human
 adjudication is needed.

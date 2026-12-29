@@ -252,6 +252,101 @@ fn push_len_prefixed(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(bytes);
 }
 
+/// The outcome of resolving a cross-crawler disagreement for one URL.
+///
+/// Per [`docs/protocols/proof-of-crawl.md`], two crawlers reporting different
+/// `content_hash` for the same URL is only a fault once a re-fetch settles it:
+/// inside the challenge window the disagreement is *pending*, and a re-fetch
+/// that matches one side proves the other side wrong (a provable fault). A
+/// disagreement that still does not resolve is *unresolved* (not yet slashable).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Disagreement {
+    /// Both docs carry the same content hash: no disagreement.
+    Consistent,
+    /// The docs differ but the re-fetch matches one side, so that side is
+    /// proven honest and the other is a provable fault. Carries the honest
+    /// crawler id and the faulty crawler id.
+    ///
+    /// The faulty side is slashed (its stake seized); the honest side is
+    /// rewarded the crawl subsidy.
+    Resolved {
+        /// The crawler whose document matches the re-fetched truth.
+        honest: argus_core::ids::NodeId,
+        /// The crawler whose document does not match: provably faulty.
+        faulty: argus_core::ids::NodeId,
+    },
+    /// The docs differ and the re-fetch is inside the challenge window or was
+    /// not conclusive, so no fault is proven yet. A later re-fetch decides.
+    Pending {
+        /// The two crawlers that disagree.
+        crawlers: [argus_core::ids::NodeId; 2],
+    },
+    /// The docs differ and the re-fetch still does not settle them within the
+    /// window, so the disagreement is unresolved and not slashable yet.
+    Unresolved,
+}
+
+/// Resolve two [`CrawledDoc`] records for the same URL that disagree on
+/// `content_hash`.
+///
+/// `now_unix` is the current time; `challenge_window_secs` is how long after
+/// the earlier fetch the disagreement may stay unresolved before a re-fetch
+/// must settle it. `re_fetch` is the peer's re-fetch of the URL; it returns
+/// the content hash the peer currently sees, or `None` if the page cannot be
+/// re-fetched.
+///
+/// The logic follows the spec:
+/// - same hash → [`Disagreement::Consistent`];
+/// - different hashes → re-fetch and compare. If the re-fetch matches one
+///   side, the other is a provable fault ([`Disagreement::Resolved`]);
+/// - otherwise, if we are still inside the challenge window, [`Disagreement::Pending`];
+/// - once the window has closed without a conclusive re-fetch,
+///   [`Disagreement::Unresolved`] (not slashable: no proof).
+#[must_use]
+pub fn resolve_disagreement(
+    first: &CrawledDoc,
+    second: &CrawledDoc,
+    now_unix: i64,
+    challenge_window_secs: i64,
+    re_fetch: impl FnOnce() -> Option<Hash>,
+) -> Disagreement {
+    debug_assert_eq!(first.source_url, second.source_url);
+    if first.content_hash == second.content_hash {
+        return Disagreement::Consistent;
+    }
+    // The two crawlers, in a stable order by id.
+    let mut crawlers = [first.crawler, second.crawler];
+    crawlers.sort();
+    // Re-fetch and compare against each side's hash.
+    if let Some(seen) = re_fetch() {
+        if seen == first.content_hash && first.crawler != second.crawler {
+            return Disagreement::Resolved {
+                honest: first.crawler,
+                faulty: second.crawler,
+            };
+        }
+        if seen == second.content_hash && first.crawler != second.crawler {
+            return Disagreement::Resolved {
+                honest: second.crawler,
+                faulty: first.crawler,
+            };
+        }
+    }
+    // The re-fetch is not conclusive (unavailable, or it matches neither side,
+    // e.g. the page moved). Decide by the challenge window: inside it the
+    // disagreement is still pending; once the window has closed without a
+    // conclusive re-fetch, no specific crawler is proven faulty, so it is
+    // unresolved and not slashable.
+    let earlier = first.fetched_at_unix.min(second.fetched_at_unix);
+    if now_unix - earlier < challenge_window_secs {
+        Disagreement::Pending { crawlers }
+    } else {
+        // The window closed but we still hold no proof against a specific
+        // crawler, so the disagreement is unresolved, not slashable.
+        Disagreement::Unresolved
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,5 +502,134 @@ mod tests {
         );
         indexer.admit(&doc, &crawler);
         assert_ne!(empty, indexer.root());
+    }
+
+    /// Two crawlers of the same static page agree on one hash: no disagreement.
+    #[test]
+    fn two_crawlers_of_the_same_page_are_consistent() {
+        let crawler_a = TestSigner(1);
+        let crawler_b = TestSigner(2);
+        let doc_a = sign_doc(
+            b"<p>same page</p>",
+            "https://e.com/x",
+            100,
+            Vec::new(),
+            &crawler_a,
+        );
+        let doc_b = sign_doc(
+            b"<p>same page</p>",
+            "https://e.com/x",
+            200,
+            Vec::new(),
+            &crawler_b,
+        );
+        let outcome = resolve_disagreement(&doc_a, &doc_b, 300, 60, || Some(doc_a.content_hash));
+        assert_eq!(outcome, Disagreement::Consistent);
+    }
+
+    /// A re-fetch that matches one side proves the other is faulty.
+    #[test]
+    fn a_refetch_matching_one_side_resolves_the_other_as_faulty() {
+        let honest = TestSigner(1);
+        let faulty = TestSigner(2);
+        let good = sign_doc(
+            b"<p>true page</p>",
+            "https://e.com/y",
+            100,
+            Vec::new(),
+            &honest,
+        );
+        let lie = sign_doc(
+            b"<p>censored page</p>",
+            "https://e.com/y",
+            120,
+            Vec::new(),
+            &faulty,
+        );
+        assert_ne!(good.content_hash, lie.content_hash);
+        // The peer re-fetches and sees the honest side's content.
+        let outcome = resolve_disagreement(&good, &lie, 200, 60, || Some(good.content_hash));
+        match outcome {
+            Disagreement::Resolved {
+                honest: h,
+                faulty: f,
+            } => {
+                assert_eq!(h, argus_core::crypto::Signer::node_id(&honest));
+                assert_eq!(f, argus_core::crypto::Signer::node_id(&faulty));
+            }
+            other => panic!("expected Resolved, got {other:?}"),
+        }
+    }
+
+    /// Inside the challenge window with no re-fetch, the disagreement is pending.
+    #[test]
+    fn a_disagreement_inside_the_window_is_pending() {
+        let crawler_a = TestSigner(1);
+        let crawler_b = TestSigner(2);
+        let doc_a = sign_doc(
+            b"<p>page</p>",
+            "https://e.com/z",
+            1000,
+            Vec::new(),
+            &crawler_a,
+        );
+        let doc_b = sign_doc(
+            b"<p>other</p>",
+            "https://e.com/z",
+            1010,
+            Vec::new(),
+            &crawler_b,
+        );
+        // now is only 20s after the earlier fetch; window is 60s.
+        let outcome = resolve_disagreement(&doc_a, &doc_b, 1020, 60, || None);
+        assert!(matches!(outcome, Disagreement::Pending { .. }));
+    }
+
+    /// After the window with no conclusive re-fetch, the disagreement is
+    /// unresolved (not slashable: no proof against a specific crawler).
+    #[test]
+    fn a_disagreement_after_the_window_without_proof_is_unresolved() {
+        let crawler_a = TestSigner(1);
+        let crawler_b = TestSigner(2);
+        let doc_a = sign_doc(
+            b"<p>page</p>",
+            "https://e.com/w",
+            1000,
+            Vec::new(),
+            &crawler_a,
+        );
+        let doc_b = sign_doc(
+            b"<p>other</p>",
+            "https://e.com/w",
+            1010,
+            Vec::new(),
+            &crawler_b,
+        );
+        // now is far after the window; the re-fetch matches neither side.
+        let outcome = resolve_disagreement(&doc_a, &doc_b, 5000, 60, || Some(Hash::of(b"third")));
+        assert_eq!(outcome, Disagreement::Unresolved);
+    }
+
+    /// A re-fetch that matches neither side is pending, not a fault.
+    #[test]
+    fn a_refetch_matching_neither_side_is_pending() {
+        let crawler_a = TestSigner(1);
+        let crawler_b = TestSigner(2);
+        let doc_a = sign_doc(
+            b"<p>page</p>",
+            "https://e.com/v",
+            1000,
+            Vec::new(),
+            &crawler_a,
+        );
+        let doc_b = sign_doc(
+            b"<p>other</p>",
+            "https://e.com/v",
+            1010,
+            Vec::new(),
+            &crawler_b,
+        );
+        let outcome = resolve_disagreement(&doc_a, &doc_b, 1020, 60, || Some(Hash::of(b"moved")));
+        assert!(matches!(outcome, Disagreement::Pending { .. }));
     }
 }

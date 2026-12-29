@@ -295,7 +295,13 @@ flowchart LR
     a doc, queries it (verifying the inclusion proof), and challenges a shard (verifying the
     openings against the shard root the reply carries). A `shard_root` field was added to
     `ChallengeResponse` so the verifier needs no extra round trip. Passes: 1 verified hit and
-    3 verified openings. The last P8 step is a live two-process PoSt-fault slash.
+    3 verified openings.
+    **Shipped (slice 15):** the live PoSt slash — a validator plus two real hosters (one good,
+    one bad) over QUIC; the validator credits the good hoster and slashes the bad one's whole
+    stake when its openings fail the commitment root.
+    `live_poist_sweep_proves_one_hoster_and_slashes_the_other` passes (3/3). The remaining P8
+    gap is wiring live placements/commitments into a running validator (a `TODO(host)` today),
+    which would let a two-binary devnet slash run outside a test harness.
 - **Done when:** a peer over the wire issues a `Query` and gets proof-carrying hits, and a running
   node detects a PoSt fault and settles a slash — with the commit signatures cryptographically
   checked.

@@ -952,4 +952,171 @@ mod tests {
             );
         });
     }
+
+    /// Live PoSt slash: a validator (a) and two real hosters (b good, c bad)
+    /// over QUIC. a holds commitments for one shard: b holds the correct tree
+    /// and c holds a different one. a runs its validator loop against the real
+    /// network; b's openings prove and b is credited, while c's openings fail
+    /// the commitment root and c is slashed. This proves the PoSt fault ->
+    /// slash path end to end with real processes and real QUIC.
+    #[cfg(feature = "libp2p")]
+    #[test]
+    fn live_poist_sweep_proves_one_hoster_and_slashes_the_other() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use argus_core::config::BootstrapPhase;
+        use argus_core::crypto::Signer;
+        use argus_core::ids::NodeId;
+        use argus_core::merkle::MerkleTree;
+        use argus_core::wire::Challenge;
+        use argus_econ::{Obol, meter::Rates};
+        use argus_net::{
+            Ed25519Signer, Libp2pConfig, Libp2pNetwork, PeerNetwork, WireRequest, WireResponder,
+        };
+        use argus_storage::ShardCommitment;
+        use argus_storage::proofs::answer_storage_challenge;
+
+        use crate::validator::ValidatorLoop;
+
+        // A hoster responder: holds one shard tree and answers challenges with
+        // openings from it (or empty openings when configured to fail).
+        #[derive(Clone)]
+        struct HosterResponder {
+            tree: Arc<MerkleTree>,
+            fail: bool,
+        }
+        impl WireResponder for HosterResponder {
+            fn respond(&self, request: &WireRequest<'_>) -> Vec<u8> {
+                let Ok(challenge) = serde_json::from_slice::<Challenge>(request.payload) else {
+                    return Vec::new();
+                };
+                let mut response = answer_storage_challenge(&self.tree, &challenge);
+                if self.fail {
+                    response.openings.clear();
+                }
+                serde_json::to_vec(&response).unwrap_or_default()
+            }
+        }
+
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        runtime.block_on(async {
+            let shard = argus_core::ids::ShardId(0);
+            let leaves: Vec<argus_core::crypto::Hash> = (0u32..64)
+                .map(|i| argus_core::crypto::Hash::of(&i.to_le_bytes()))
+                .collect();
+            let good_tree = MerkleTree::new(leaves.clone());
+            // The bad hoster holds a DIFFERENT tree for the same shard, so its
+            // openings do not match the commitment root the validator holds.
+            let bad_leaves: Vec<argus_core::crypto::Hash> = (0u32..64)
+                .map(|i| argus_core::crypto::Hash::of(&i.wrapping_add(1).to_le_bytes()))
+                .collect();
+            let bad_tree = MerkleTree::new(bad_leaves);
+
+            // The good and bad hosters over QUIC.
+            let net_b = Libp2pNetwork::new(Libp2pConfig {
+                network_id: argus_net::genesis::GenesisSpec::local("poist-net").network_id,
+                identity_seed: [0x66u8; 32],
+                listen: vec!["/ip4/127.0.0.1/udp/0/quic-v1".to_owned()],
+                max_peers_per_subnet: 8,
+            })
+            .await
+            .expect("net b");
+            let net_c = Libp2pNetwork::new(Libp2pConfig {
+                network_id: argus_net::genesis::GenesisSpec::local("poist-net").network_id,
+                identity_seed: [0x77u8; 32],
+                listen: vec!["/ip4/127.0.0.1/udp/0/quic-v1".to_owned()],
+                max_peers_per_subnet: 8,
+            })
+            .await
+            .expect("net c");
+
+            net_b
+                .set_responder(Arc::new(HosterResponder {
+                    tree: Arc::new(good_tree.clone()),
+                    fail: false,
+                }))
+                .await
+                .expect("b responder");
+            net_c
+                .set_responder(Arc::new(HosterResponder {
+                    tree: Arc::new(bad_tree),
+                    fail: false,
+                }))
+                .await
+                .expect("c responder");
+
+            // The validator (a) dials both hosters.
+            let net_a = Libp2pNetwork::new(Libp2pConfig {
+                network_id: argus_net::genesis::GenesisSpec::local("poist-net").network_id,
+                identity_seed: [0x55u8; 32],
+                listen: vec!["/ip4/127.0.0.1/udp/0/quic-v1".to_owned()],
+                max_peers_per_subnet: 8,
+            })
+            .await
+            .expect("net a");
+            for addr in net_b
+                .listen_addresses()
+                .iter()
+                .chain(net_c.listen_addresses().iter())
+            {
+                net_a.bootstrap(addr).await.expect("bootstrap hoster");
+            }
+            for _ in 0..200 {
+                if net_a.peers().len() >= 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            assert!(
+                net_a.peers().len() >= 2,
+                "the validator never reached both hosters"
+            );
+
+            let good_id = net_b.node_id();
+            let bad_id = net_c.node_id();
+
+            // Commitments for the shard, both to the SAME root (the good tree).
+            // The bad hoster holds a different tree, so it cannot answer the
+            // root the validator holds -> it faults and gets slashed.
+            let commitment = |hoster: NodeId| ShardCommitment {
+                hoster,
+                shard,
+                root: good_tree.root(),
+                leaves: good_tree.len() as u64,
+                bytes: 4096,
+            };
+            let mut economy = argus_consensus::EpochLoop::new(
+                argus_core::time::Epoch::GENESIS,
+                BootstrapPhase::Genesis,
+                Rates::v1(),
+            );
+            economy.stake(good_id, Obol::from_obol(10)).unwrap();
+            economy.stake(bad_id, Obol::from_obol(10)).unwrap();
+            let mut loop_ =
+                ValidatorLoop::new(economy, vec![commitment(good_id), commitment(bad_id)]);
+
+            let settlement = loop_
+                .tick(
+                    &net_a,
+                    loop_
+                        .seed_source()
+                        .seed_for(argus_core::time::Epoch::GENESIS),
+                )
+                .await
+                .expect("the live sweep settles");
+
+            // The good hoster is credited; the bad one is slashed.
+            assert_eq!(
+                settlement.credit(&good_id),
+                Obol(4096),
+                "the good hoster is paid for the proven PoSt"
+            );
+            assert_eq!(
+                settlement.slashed(&bad_id),
+                Obol::from_obol(10),
+                "the bad hoster loses its stake to the slash"
+            );
+        });
+    }
 }

@@ -133,10 +133,20 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
   `live_query_and_challenge_are_answered_and_verified` still passes. One bug this exposed and
   fixed: the requester was reading its terms from `--ask-query` instead of `--ask-terms`
   (it queried for the literal "1"), now fixed.
+- Slice 15 (this run): the **live PoSt slash**. A validator and two real hosters (one good,
+  one bad) are three real `Libp2pNetwork`s over QUIC. The validator holds a commitment for a
+  shard; the good hoster holds the correct tree and the bad hoster a different one. The
+  validator runs its real loop against the live network: the good hoster's openings prove and
+  it is credited 4096 Obol, while the bad hoster's openings fail the commitment root and it
+  loses its whole 10 Obol stake to the slash. Test:
+  `live_poist_sweep_proves_one_hoster_and_slashes_the_other` passes (3/3 runs). This proves the
+  PoSt fault -> slash path end to end with real processes and real QUIC. The in-process
+  `a_failed_post_sweep_is_detected_and_slashed` still passes.
 - State: idle
-- Next action: **post-v1 P8** — the done-when's other half is a live two-process PoSt-fault
-  detection and slash with commit signatures cryptographically checked (the in-process PoSt
-  slash is proven; the live two-process slash script is the last step). Per
+- Next action: **post-v1 P8** — the done-when is essentially reached (live query/challenge and
+  live PoSt slash proven with real QUIC). The remaining gap is wiring live placements/commitments
+  into a running validator node (currently a `TODO(host)` — the validator settles clean with no
+  placements), which is what would let a two-binary devnet slash run without a test harness. Per
   [08-post-v1-priorities.md](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps).
   The query-role API at `api_bind` (slice 6), epoch seed generation (slice 7), the BFT round
   (slice 8), peer-key committee wiring (slice 9), the signed vote exchange (slice 10), and

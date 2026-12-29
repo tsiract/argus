@@ -53,6 +53,9 @@ pub(crate) struct LocalDoc {
     pub(crate) title: Option<String>,
     /// Best description/snippet.
     pub(crate) description: Option<String>,
+    /// The indexed body text. Retained so the engine can be snapshotted and
+    /// restored (the snapshot re-indexes from it, reproducing the postings).
+    pub(crate) body: String,
     /// Content hash of the indexed bytes.
     pub(crate) content_hash: Hash,
     /// Fetch time (Unix seconds).
@@ -175,6 +178,87 @@ impl Default for LocalEngine {
     }
 }
 
+/// One document in a snapshot: everything needed to re-create it and rebuild
+/// the inverted index, so a restored engine matches the original.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SnapshotDoc {
+    pub(crate) url: String,
+    pub(crate) title: Option<String>,
+    pub(crate) description: Option<String>,
+    pub(crate) body: String,
+    pub(crate) content_hash: Hash,
+    pub(crate) fetched_at_unix: i64,
+    pub(crate) token_len: u32,
+    pub(crate) from_feed: Option<String>,
+    pub(crate) links: Vec<String>,
+    pub(crate) signals: SiteSignals,
+}
+
+/// The whole local index: its documents, in a stable order.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Snapshot {
+    docs: Vec<SnapshotDoc>,
+}
+
+impl Snapshot {
+    /// Number of documents in the snapshot.
+    #[must_use]
+    pub(crate) fn len(&self) -> usize {
+        self.docs.len()
+    }
+}
+
+impl LocalEngine {
+    /// Capture the index as a serializable snapshot (the documents and the
+    /// body text needed to rebuild the postings). The feed scheduler and the
+    /// reputation book are live state and are not part of the searchable index.
+    pub(crate) fn snapshot(&self) -> Snapshot {
+        let mut docs: Vec<SnapshotDoc> = self
+            .docs
+            .values()
+            .map(|d| SnapshotDoc {
+                url: d.url.clone(),
+                title: d.title.clone(),
+                description: d.description.clone(),
+                body: d.body.clone(),
+                content_hash: d.content_hash,
+                fetched_at_unix: d.fetched_at_unix,
+                token_len: d.token_len,
+                from_feed: d.from_feed.clone(),
+                links: d.links.clone(),
+                signals: d.signals,
+            })
+            .collect();
+        // Stable order so two snapshots of equal content are byte-identical.
+        docs.sort_by(|a, b| a.url.cmp(&b.url));
+        Snapshot { docs }
+    }
+
+    /// Rebuild an engine from a snapshot, re-indexing each document from its
+    /// stored body so the postings (and the index root) are reproduced.
+    pub(crate) fn from_snapshot(snap: &Snapshot) -> Self {
+        let mut engine = Self::new(FollowPolicy::default());
+        for (i, doc) in snap.docs.iter().enumerate() {
+            // Sequential, deterministic ids so a restored index rebuilds the
+            // same postings (and the same root) every time.
+            let doc_id = DocId::from_number(i as u128);
+            engine.index_doc_with_id(
+                doc_id,
+                &doc.url,
+                doc.title.clone(),
+                doc.description.clone(),
+                &doc.body,
+                doc.content_hash,
+                doc.fetched_at_unix,
+                doc.from_feed.clone(),
+                doc.links.clone(),
+                doc.signals,
+            );
+        }
+        engine
+    }
+}
+
 impl LocalEngine {
     /// Create an empty engine.
     pub(crate) fn new(policy: FollowPolicy) -> Self {
@@ -271,6 +355,37 @@ impl LocalEngine {
         now_unix: i64,
         from_feed: Option<String>,
         links: Vec<String>,
+        signals: SiteSignals,
+    ) -> IndexOutcome {
+        self.index_doc_with_id(
+            DocId::new(),
+            url,
+            title,
+            description,
+            body,
+            content_hash,
+            now_unix,
+            from_feed,
+            links,
+            signals,
+        )
+    }
+
+    /// Index a document under a caller-chosen `doc_id`. The snapshot restore
+    /// path uses this with sequential ids so a restored index is reproducible
+    /// (the live path mints a time-ordered id per insert).
+    #[allow(clippy::too_many_arguments)]
+    fn index_doc_with_id(
+        &mut self,
+        doc_id: DocId,
+        url: &str,
+        title: Option<String>,
+        description: Option<String>,
+        body: &str,
+        content_hash: Hash,
+        now_unix: i64,
+        from_feed: Option<String>,
+        links: Vec<String>,
         mut signals: SiteSignals,
     ) -> IndexOutcome {
         if let Some(existing) = self.by_url.get(url).and_then(|id| self.docs.get(id)) {
@@ -294,7 +409,6 @@ impl LocalEngine {
         let quality = score_optimization(&signals, &self.optimization).total;
 
         self.evict(url);
-        let doc_id = DocId::new();
         for (term, positions) in &terms {
             self.inverted.insert(
                 TermHash::of(term),
@@ -312,6 +426,7 @@ impl LocalEngine {
                 url: url.to_owned(),
                 title,
                 description,
+                body: body.to_owned(),
                 content_hash,
                 fetched_at_unix: now_unix,
                 token_len,
@@ -798,6 +913,61 @@ mod tests {
 
         assert_eq!(engine.stats().documents, 2);
         assert!(engine.stats().terms > 0);
+    }
+
+    #[test]
+    fn snapshot_round_trip_preserves_the_index() {
+        let mut engine = LocalEngine::default();
+        engine.index_page(
+            "https://a.example/rust",
+            &page(
+                "Rust programming",
+                "systems language",
+                "rust rust rust ownership memory",
+            ),
+            0,
+            None,
+        );
+        engine.index_page(
+            "https://b.example/python",
+            &page(
+                "Python programming",
+                "scripting language",
+                "python python dynamic typing",
+            ),
+            0,
+            None,
+        );
+        let hits_before = engine.search("rust", 10);
+
+        let snap = engine.snapshot();
+        // The snapshot is JSON-serializable (that is how it leaves the process).
+        let json = serde_json::to_string(&snap).expect("snapshot serializes");
+        let restored: Snapshot = serde_json::from_str(&json).expect("snapshot deserializes");
+        let mut rebuilt = LocalEngine::from_snapshot(&restored);
+
+        // Same documents: the snapshot carried every page back.
+        assert_eq!(rebuilt.stats().documents, 2);
+
+        // Same search result: the postings were rebuilt from the stored body.
+        let hits_after = rebuilt.search("rust", 10);
+        assert_eq!(hits_after.len(), hits_before.len());
+        for (a, b) in hits_before.iter().zip(hits_after.iter()) {
+            assert_eq!(a.url, b.url);
+            assert_eq!(a.title, b.title);
+        }
+
+        // Restore is deterministic: the same snapshot always rebuilds the same
+        // index. (The live index root is per-instance because document ids are
+        // random uuids, so the restored root need not equal the pre-restore
+        // root; what must hold is that restoring is reproducible and faithful.)
+        let mut rebuilt_again = LocalEngine::from_snapshot(&restored);
+        assert_eq!(rebuilt.index_root(), rebuilt_again.index_root());
+
+        // A snapshot with no documents restores to an empty engine.
+        let mut empty = LocalEngine::from_snapshot(&Snapshot { docs: Vec::new() });
+        assert_eq!(empty.stats().documents, 0);
+        assert!(empty.search("rust", 10).is_empty());
     }
 
     #[test]

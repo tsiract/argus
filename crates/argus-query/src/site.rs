@@ -30,7 +30,7 @@ use std::collections::BTreeMap;
 /// A neutral feature bag: it carries no markup and no crawler types, so callers
 /// (the crawler-backed engine, a network hoster, an agent) can each fill it in
 /// from whatever they parsed.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SiteSignals {
     /// Byte length of the title (0 when absent).
     pub title_len: usize,

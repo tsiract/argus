@@ -144,6 +144,11 @@ plan when they become necessary; **shipped** entries are struck through and kept
       Shipped: `make devnet` — now a two-process real-QUIC `SnapshotCommit` exchange
       ([`scripts/devnet.sh`](../scripts/devnet.sh)).
 - **Snapshot/restore** — export/import node state for fast bootstrap.
+  **Shipped:** `GET /snapshot` / `POST /restore` on the API index; the engine stores
+  each doc's body and re-indexes it with deterministic ids, so a restored index is
+  faithful and reproducible. (Feed scheduler + reputation book are live state and not
+  included.) Still open: snapshotting the full node (storage/erasure + consensus state),
+  not just the searchable content index.
 - **One-command join** — a wizard that mints the key, stakes, and starts the node
   ([hosting.md §What we'd improve](../docs/hosting.md)).
 

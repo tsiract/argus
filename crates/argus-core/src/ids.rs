@@ -22,6 +22,14 @@ impl DocId {
     pub fn new() -> Self {
         Self(uuid::Uuid::now_v7())
     }
+
+    /// Build a document id from a number, deterministically. Used when a
+    /// snapshot is restored so the rebuilt index reproduces the same ids (and
+    /// therefore the same postings/root) every time.
+    #[must_use]
+    pub fn from_number(n: u128) -> Self {
+        Self(uuid::Uuid::from_u128(n))
+    }
 }
 
 impl Default for DocId {

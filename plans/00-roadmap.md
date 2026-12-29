@@ -194,7 +194,15 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
   reputation most-authoritative-first. A test shows a cheap Sybil that has *higher raw* graph
   trust than an honest page sinking below it after damping — the ranking-path ordering the
   §6 damping is meant to produce. `make lint`, the workspace suite, and the devnets stay green.
-- Slice 25 (this run): **parallel crawl shipped.** `/crawl` accepts `workers`; above 1 it
+- Slice 26 (this run): **snapshot/restore shipped.** The API index can be exported
+  (`GET /snapshot`) and restored (`POST /restore`) as JSON; the engine keeps each
+  document's body and re-indexes it with deterministic ids on restore, so a node can
+  bootstrap its index without re-crawling. `snapshot_round_trip_preserves_the_index`
+  (engine) and `snapshot_then_restore_keeps_the_index_searchable` (endpoint) prove the
+  documents and search results survive a wipe-and-restore, and that restore is
+  deterministic. The feed scheduler and reputation book are live state, not part of the
+  searchable index, and are not snapshotted.
+- Slice 25: **parallel crawl shipped.** `/crawl` accepts `workers`; above 1 it
   runs a concurrent walk on one `SharedFrontier` (dedup) and one shared depth map, so workers
   fetch distinct pages and no URL is fetched twice. `parallel_crawl_fetches_each_page_once_across_workers`
   serves a 5-page site from a mock server with 4 workers and asserts every path was requested

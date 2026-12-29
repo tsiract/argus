@@ -58,7 +58,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use clap::Parser;
 use crawl_gate::CrawlGate;
-use engine::{IndexOutcome, LocalEngine, origin_of, parse_feed_kind, resolve_links};
+use engine::{IndexOutcome, LocalEngine, Snapshot, origin_of, parse_feed_kind, resolve_links};
 use metrics::Metrics;
 use ratelimit::{Decision, RateLimiter};
 use serde::{Deserialize, Serialize};
@@ -485,6 +485,7 @@ async fn main() -> Result<()> {
     let app = Router::new()
         .route("/health", get(health))
         .route("/stats", get(stats))
+        .route("/snapshot", get(snapshot_snapshot).post(restore_snapshot))
         .route("/metrics", get(metrics))
         .route("/rewards", get(rewards))
         .route("/search", get(search))
@@ -1061,6 +1062,26 @@ async fn crawl_parallel(
     })
 }
 
+/// `GET /snapshot`: export the index as JSON (the documents and the body text
+/// needed to rebuild the postings). The feed scheduler and reputation book are
+/// live state and are not part of the searchable index.
+async fn snapshot_snapshot(State(state): State<AppState>) -> Json<Snapshot> {
+    let engine = state.engine.lock().expect("engine lock poisoned");
+    Json(engine.snapshot())
+}
+
+/// `POST /restore`: replace the engine with one rebuilt from a snapshot, so a
+/// node can bootstrap its index without re-crawling. The snapshot is re-indexed
+/// from each document's stored body with deterministic ids.
+async fn restore_snapshot(
+    State(state): State<AppState>,
+    Json(snap): Json<Snapshot>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let rebuilt = LocalEngine::from_snapshot(&snap);
+    *state.engine.lock().expect("engine lock poisoned") = rebuilt;
+    Ok(Json(serde_json::json!({ "restored": snap.len() })))
+}
+
 /// List the per-site feed subscriptions.
 async fn list_feeds(State(state): State<AppState>) -> Json<Vec<FeedView>> {
     let engine = state.engine.lock().expect("engine lock poisoned");
@@ -1518,6 +1539,55 @@ mod tests {
 
     /// The parallel `/crawl` walk shares one frontier and one depth map, so with
     /// several workers every page is fetched exactly once and all get indexed.
+    #[tokio::test]
+    async fn snapshot_then_restore_keeps_the_index_searchable() {
+        let state = AppState {
+            engine: Arc::new(Mutex::new(LocalEngine::default())),
+            http: reqwest::Client::new(),
+            limiter: Arc::new(Mutex::new(RateLimiter::new(
+                0,
+                Duration::from_secs(60),
+                Instant::now(),
+            ))),
+            metrics: Arc::new(Metrics::new()),
+            robots: Arc::new(CrawlGate::new()),
+            genesis: Arc::new(GenesisSpec::local("argus-test")),
+        };
+        {
+            let mut engine = state.engine.lock().expect("engine");
+            engine.index_page(
+                "https://a.example/rust",
+                &page("Rust", "rust rust ownership memory"),
+                0,
+                None,
+            );
+            engine.index_page(
+                "https://b.example/python",
+                &page("Python", "python dynamic typing"),
+                0,
+                None,
+            );
+        }
+
+        // Export, then wipe the engine and restore from the export.
+        let Json(snap) = snapshot_snapshot(State(state.clone())).await;
+        assert_eq!(snap.len(), 2);
+        *state.engine.lock().expect("engine") = LocalEngine::default();
+
+        let Json(restored) = restore_snapshot(State(state.clone()), Json(snap))
+            .await
+            .expect("restore");
+        assert_eq!(restored["restored"], 2);
+
+        // The restored index answers the same query.
+        let hits = {
+            let mut engine = state.engine.lock().expect("engine");
+            engine.search("rust", 10)
+        };
+        assert_eq!(hits.len(), 1, "restored search: {hits:?}");
+        assert_eq!(hits[0].url, "https://a.example/rust");
+    }
+
     #[tokio::test]
     async fn parallel_crawl_fetches_each_page_once_across_workers() {
         let site = MockSite::start().await;

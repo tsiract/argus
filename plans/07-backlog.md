@@ -113,8 +113,9 @@ plan when they become necessary; **shipped** entries are struck through and kept
       Shipped: [`config.rs`](../crates/argus-core/src/config.rs) `from_toml`/`from_json` + CLI/env
       overlay in [`argus-node`](../crates/argus-node/src/main.rs).
 - **Observability** — `GET /metrics` (JSON runtime counters) and `argus doctor` ship
-  ([07-phase-hardening.md](07-phase-hardening.md)); **still open** are a Prometheus exposition
-  format and OTel traces.
+  ([07-phase-hardening.md](07-phase-hardening.md)); a Prometheus exposition format ships too
+  (`GET /metrics/prom` on the query-role API, the live counters as Prometheus text format
+  `text/plain; version=0.0.4`, tested end to end). **Still open:** OTel traces.
 - ~~**Local devnet** — one command to spin N nodes with a shared genesis.~~
       Shipped: `make devnet` — now a two-process real-QUIC `SnapshotCommit` exchange
       ([`scripts/devnet.sh`](../scripts/devnet.sh)).

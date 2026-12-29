@@ -258,6 +258,7 @@ pub fn router(responder: Arc<DaemonResponder>, genesis: Arc<GenesisSpec>) -> Rou
         .route("/search", get(search))
         .route("/stats", get(stats))
         .route("/metrics", get(metrics))
+        .route("/metrics/prom", get(metrics_prom))
         .with_state(state)
 }
 
@@ -436,6 +437,55 @@ async fn metrics(State(state): State<AppState>) -> Json<MetricsResponse> {
     })
 }
 
+/// `/metrics/prom` — the same counters in the Prometheus text exposition
+/// format (`text/plain; version=0.0.4`), so a Prometheus server can scrape the
+/// node directly. The JSON `/metrics` stays for humans; this is the scrape
+/// format. Counters are process-local, which is correct: Prometheus scrapes
+/// each node and aggregates.
+#[derive(Clone)]
+struct PromResponse(String);
+
+impl axum::response::IntoResponse for PromResponse {
+    fn into_response(self) -> axum::response::Response {
+        (
+            [(
+                axum::http::header::CONTENT_TYPE,
+                "text/plain; version=0.0.4; charset=utf-8",
+            )],
+            self.0,
+        )
+            .into_response()
+    }
+}
+
+/// Build the Prometheus text exposition from the live counters.
+fn prom_text(
+    requests_total: u64,
+    searches_total: u64,
+    uptime_secs: u64,
+    documents: usize,
+) -> String {
+    format!(
+        "# Argus node metrics (Prometheus text format)\n\
+         argus_requests_total {requests_total}\n\
+         argus_searches_total {searches_total}\n\
+         argus_uptime_seconds {uptime_secs}\n\
+         argus_documents {documents}\n"
+    )
+}
+
+async fn metrics_prom(State(state): State<AppState>) -> PromResponse {
+    state.metrics.on_request();
+    let (requests_total, searches_total, uptime_secs) = state.metrics.snapshot();
+    let body = prom_text(
+        requests_total,
+        searches_total,
+        uptime_secs,
+        state.responder.index_len(),
+    );
+    PromResponse(body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -489,6 +539,36 @@ mod tests {
         // even when there is no result object to read.
         let value = serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
         (status, value)
+    }
+
+    /// Like `get`, but returns the content-type and the raw text body — for
+    /// the `/metrics/prom` text exposition.
+    async fn get_prom(app: &Router, uri: &str) -> (StatusCode, String, String) {
+        let response = app
+            .clone()
+            .oneshot(
+                axum::extract::Request::builder()
+                    .uri(uri)
+                    .body(axum::body::Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        let status = response.status();
+        let content_type = response
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        (
+            status,
+            content_type,
+            String::from_utf8_lossy(&body).into_owned(),
+        )
     }
 
     #[tokio::test]
@@ -629,6 +709,31 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["requests_total"], 1);
         assert!(body["documents"].as_u64().expect("documents") >= 1);
+    }
+
+    #[tokio::test]
+    async fn metrics_prom_exposes_the_text_format() {
+        let app = app_with(b"anything at all");
+
+        // First scrape: the counters start from zero and the exposition is the
+        // Prometheus text format.
+        let (status, content_type, body) = get_prom(&app, "/metrics/prom").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            content_type.contains("version=0.0.4"),
+            "should be the text exposition format, got {content_type}"
+        );
+        assert!(body.contains("argus_requests_total 1"), "body:\n{body}");
+        assert!(body.contains("argus_searches_total 0"), "body:\n{body}");
+        assert!(body.contains("argus_uptime_seconds "), "body:\n{body}");
+        assert!(body.contains("argus_documents 1"), "body:\n{body}");
+
+        // A second scrape counts the request too.
+        let (_, _, body2) = get_prom(&app, "/metrics/prom").await;
+        assert!(
+            body2.contains("argus_requests_total 2"),
+            "a second scrape should increment, got:\n{body2}"
+        );
     }
 
     #[test]

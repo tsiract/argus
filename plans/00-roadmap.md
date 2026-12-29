@@ -160,11 +160,19 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
   the signed vote exchange). All pass. Updated the backlog's TODO table: the `TODO(host)`/
   `TODO(api)` markers are resolved (the remaining source mentions are historical notes, not
   orphaned markers). The P8 done-when is met with real QUIC.
+- Slice 18 (this run): **Prometheus exposition shipped** on the query-role API. A
+  `GET /metrics/prom` endpoint returns the live counters in the Prometheus text exposition
+  format (`text/plain; version=0.0.4`; process-local counters, correct because Prometheus
+  scrapes each node). JSON `/metrics` stays for humans. Tested: a new unit test
+  (`metrics_prom_exposes_the_text_format`) checks the content type and that a second scrape
+  increments, and a live `argus-node` binary served the clean format (metric names at column 0)
+  while `/metrics` still answered. `make lint` and the full workspace suite stay green.
 - State: idle
-- Next action: **beyond P8** — the in-repo priorities plan (P1–P7) and P8 are shipped and the
-  devnets prove the P8 done-when. What remains is research/hardening the backlog lists as open
-  (a shared/global crawl frontier, DHT provider-record sizing, Prometheus exposition, network
-  stake/reputation damping) — none is a shipped-module task. The in-repo v1 arc is done (`72 / 72`);
+- Next action: **beyond P8** — the in-repo priorities plan (P1–P7) and P8 are shipped, the
+  devnets prove the P8 done-when, and the Prometheus format now ships. What remains is the
+  smaller hardening/research the backlog lists as open: OTel traces, a shared/global crawl
+  frontier (needs a shared coordination backing), DHT provider-record sizing, and network
+  stake/reputation damping — none is a shipped-module task. The in-repo v1 arc is done (`72 / 72`);
   the auditor's sign-off remains out-of-band. Per
   [07-backlog.md](07-backlog.md) and [08-post-v1-priorities.md](08-post-v1-priorities.md).
 

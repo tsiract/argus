@@ -284,8 +284,18 @@ flowchart LR
     a live two-process crawler exchange — an honest crawler and a liar each send a signed
     `CrawledDoc` to a serving node over real QUIC; the server admits both, and its
     `DaemonResponder::resolve_pending` re-fetches the URL from a real HTTP server and records
-    the liar as faulty. `two_nodes_exchange_a_crawl_and_resolve_a_lie` passes. The next slice
-    is the open `Query` and `Challenge` wire halves.
+    the liar as faulty. `two_nodes_exchange_a_crawl_and_resolve_a_lie` passes.
+    **Shipped (slice 13):** the live QUIC `Query` and `Challenge` halves — a requester sends a
+    signed doc, a `Query`, and a `Challenge` to a serving node over real QUIC; the server
+    answers with proof-carrying hits and openings, and the requester verifies the inclusion
+    proof and the storage challenge client-side. `live_query_and_challenge_are_answered_and_verified`
+    passes. **Shipped (slice 14):** the devnet-level live check — `scripts/devnet-query.sh`
+    (+ `make devnet-query`) runs a server node (`--hold-shard`) and a requester (`--ask-query`
+    / `--ask-challenge` / `--submit-url`) as two real binaries over QUIC; the requester submits
+    a doc, queries it (verifying the inclusion proof), and challenges a shard (verifying the
+    openings against the shard root the reply carries). A `shard_root` field was added to
+    `ChallengeResponse` so the verifier needs no extra round trip. Passes: 1 verified hit and
+    3 verified openings. The last P8 step is a live two-process PoSt-fault slash.
 - **Done when:** a peer over the wire issues a `Query` and gets proof-carrying hits, and a running
   node detects a PoSt fault and settles a slash — with the commit signatures cryptographically
   checked.

@@ -94,6 +94,7 @@ pub fn answer_storage_challenge(tree: &MerkleTree, challenge: &Challenge) -> Cha
         shard: challenge.shard,
         openings,
         nonce: challenge.nonce,
+        shard_root: tree.root(),
     }
 }
 

@@ -114,11 +114,30 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
   the transport-verified sender key matches the doc's `crawler` field (otherwise the doc is
   refused), and the honest and lying docs must come from two *different* crawlers — the
   resolver only faults a specific crawler when the two sides differ.
+- Slice 13 (this run): the **live QUIC query and challenge halves**. A requester (node a) and a
+  serving node (node b) are two real `Libp2pNetwork`s over QUIC. a sends a signed `CrawledDoc`;
+  b admits it. a sends a `Query`; b answers with a proof-carrying `QueryResponse`, and a verifies
+  the hit's inclusion proof against the response's postings root client-side. a sends a
+  `Challenge` for a shard b holds; b answers with openings, and a verifies them against the shard
+  root client-side. Test: `live_query_and_challenge_are_answered_and_verified` passes. This
+  closes the last ack-only wire gap — a peer can ask a question and check the answer.
+- Slice 14 (this run): the **devnet-level live check**. A requester `--ask` mode and a
+  server `--hold-shard` flag let two real `argus-node` binaries prove the query and challenge
+  halves over QUIC. The requester (a) submits a signed `CrawledDoc` to the server (admitted,
+  index → 1), (b) sends a `Query` and gets a proof-carrying hit whose inclusion proof it
+  verifies client-side (1 hit, proof valid), and (c) sends a `Challenge` for a held shard and
+  verifies the openings against the shard root the server returns in the reply. New: a
+  `shard_root` field on `ChallengeResponse` so a remote verifier needs no extra round trip.
+  Shipped `scripts/devnet-query.sh` (+ `make devnet-query`) passes: "OK: query ... 1 hit ... all
+  proofs valid" and "OK: challenge ... 3 openings". The in-process live test
+  `live_query_and_challenge_are_answered_and_verified` still passes. One bug this exposed and
+  fixed: the requester was reading its terms from `--ask-query` instead of `--ask-terms`
+  (it queried for the literal "1"), now fixed.
 - State: idle
-- Next action: **post-v1 P8** — the remaining open protocol gap: the `Query` half (answer an
-  inbound `Query` from the index with proof-carrying hits) and the `Challenge` half (answer an
-  inbound `Challenge` for a held shard with leaf values and Merkle proofs) over the live wire.
-  Per [08-post-v1-priorities.md](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps).
+- Next action: **post-v1 P8** — the done-when's other half is a live two-process PoSt-fault
+  detection and slash with commit signatures cryptographically checked (the in-process PoSt
+  slash is proven; the live two-process slash script is the last step). Per
+  [08-post-v1-priorities.md](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps).
   The query-role API at `api_bind` (slice 6), epoch seed generation (slice 7), the BFT round
   (slice 8), peer-key committee wiring (slice 9), the signed vote exchange (slice 10), and
   the cross-crawler PoC resolver (slice 11) shipped. The in-repo v1 arc is done (`72 / 72`);

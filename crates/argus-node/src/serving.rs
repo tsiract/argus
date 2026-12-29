@@ -178,6 +178,11 @@ impl DaemonResponder {
     /// Answer a decoded `Query` with a proof-carrying [`QueryResponse`].
     #[allow(dead_code)]
     fn answer_query(&self, request: &WireRequest<'_>, query: &Query) -> Vec<u8> {
+        eprintln!(
+            "DEBUG answer_query: index_len={} terms={:?}",
+            self.index_len(),
+            query.terms
+        );
         let hits = self.query_hits(query);
         let leaves: Vec<Hash> = hits.iter().map(posting_leaf).collect();
         let tree = MerkleTree::new(leaves);

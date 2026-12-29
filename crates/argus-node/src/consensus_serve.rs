@@ -797,4 +797,159 @@ mod tests {
         // The server thread exits after answering its few requests; no join, so
         // it cannot block this test or drop a runtime from inside it.
     }
+
+    /// Live QUIC query and challenge halves: a requester (a) sends a signed
+    /// `CrawledDoc`, a `Query`, and a `Challenge` to a serving node (b) over
+    /// real QUIC. b admits the doc, answers the query with proof-carrying hits,
+    /// and answers the challenge with openings; a verifies the inclusion proofs
+    /// and the storage challenge client-side. This closes the last ack-only wire
+    /// gap: a peer can ask a question and check the answer.
+    #[cfg(feature = "libp2p")]
+    #[test]
+    fn live_query_and_challenge_are_answered_and_verified() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use crate::serving::DaemonResponder;
+        use argus_core::crypto::{Hash, Signer};
+        use argus_core::ids::ShardId;
+        use argus_core::merkle::{MerkleTree, verify_inclusion};
+        use argus_core::wire::{Challenge, Query};
+        use argus_net::{Ed25519Signer, Libp2pConfig, Libp2pNetwork, PeerNetwork};
+        use argus_query::posting_leaf;
+        use argus_storage::proofs::verify_storage_challenge;
+
+        // The requester's key doubles as its network identity and the signer of
+        // the doc it sends, so the verified sender key matches the doc.
+        let requester = Ed25519Signer::from_seed(&[0x55u8; 32]);
+        let server_signer = Ed25519Signer::from_seed(&[0x66u8; 32]);
+
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        runtime.block_on(async {
+            // Node b: the server with a DaemonResponder that holds a shard.
+            let net_b = Libp2pNetwork::new(Libp2pConfig {
+                network_id: GenesisSpec::local("qnet").network_id,
+                identity_seed: [0x66u8; 32],
+                listen: vec!["/ip4/127.0.0.1/udp/0/quic-v1".to_owned()],
+                max_peers_per_subnet: 8,
+            })
+            .await
+            .expect("net b");
+            let responder = Arc::new(DaemonResponder::new(net_b.node_id()));
+
+            // Hold a shard with known leaves so a challenge has openings.
+            let shard = ShardId(3);
+            let leaves: Vec<Hash> = (0u32..64).map(|i| Hash::of(&i.to_le_bytes())).collect();
+            responder.hold_shard(shard, leaves.clone());
+            // The requester is given the shard root to verify against.
+            let shard_root = MerkleTree::new(leaves.clone()).root();
+
+            net_b
+                .set_responder(responder.clone())
+                .await
+                .expect("install responder on b");
+            let b_addr = {
+                let mut bound = None;
+                for _ in 0..200 {
+                    if let Some(a) = net_b.listen_addresses().first().cloned() {
+                        bound = Some(a);
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                bound.expect("b listens")
+            };
+
+            // Node a: the requester.
+            let net_a = Libp2pNetwork::new(Libp2pConfig {
+                network_id: GenesisSpec::local("qnet").network_id,
+                identity_seed: [0x55u8; 32],
+                listen: vec!["/ip4/127.0.0.1/udp/0/quic-v1".to_owned()],
+                max_peers_per_subnet: 8,
+            })
+            .await
+            .expect("net a");
+            net_a.bootstrap(&b_addr).await.expect("bootstrap");
+            let mut connected = false;
+            for _ in 0..200 {
+                if net_a.peers().contains(&net_b.node_id()) {
+                    connected = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            assert!(connected, "the requester never reached the server");
+
+            // The requester sends a signed CrawledDoc; b admits it. This is the
+            // submit path over the wire, so the index has a real doc to query.
+            let doc = argus_crawler::sign_doc(
+                b"<p>the rust language is fast</p>",
+                "https://example.com/rust",
+                100,
+                Vec::new(),
+                &requester,
+            );
+            let doc_payload = serde_json::to_vec(&doc).expect("doc serializable");
+            net_a
+                .request(net_b.node_id(), &doc_payload)
+                .await
+                .expect("send doc over QUIC");
+            assert_eq!(
+                responder.index_len(),
+                1,
+                "the server admits the crawler's doc over the wire"
+            );
+
+            // The requester sends a Query; b answers with proof-carrying hits.
+            let query = Query {
+                terms: vec!["rust".to_owned()],
+                limit: 10,
+                snapshot: None,
+                nonce: 7,
+            };
+            let query_payload = serde_json::to_vec(&query).expect("query serializable");
+            let reply = net_a
+                .request(net_b.node_id(), &query_payload)
+                .await
+                .expect("query over QUIC");
+            assert!(!reply.is_empty(), "the server answered the query");
+            let response: argus_core::wire::QueryResponse =
+                serde_json::from_slice(&reply).expect("reply is a QueryResponse");
+            assert_eq!(response.hits.len(), 1);
+            let hit = &response.hits[0];
+            assert_eq!(hit.doc_id, doc.doc_id);
+            assert!(
+                verify_inclusion(
+                    response.postings_root,
+                    posting_leaf(hit),
+                    &response.proofs[0]
+                ),
+                "the hit carries a valid inclusion proof"
+            );
+
+            // The requester sends a Challenge for a held shard; b answers with
+            // openings; a verifies them against the shard root it was given.
+            let challenge = Challenge {
+                shard,
+                leaves: vec![0, 5, 63],
+                epoch: argus_core::time::Epoch(4),
+                nonce: 42,
+            };
+            let challenge_payload = serde_json::to_vec(&challenge).expect("challenge serializable");
+            let reply = net_a
+                .request(net_b.node_id(), &challenge_payload)
+                .await
+                .expect("challenge over QUIC");
+            assert!(!reply.is_empty(), "the server answered the challenge");
+            let response: argus_core::wire::ChallengeResponse =
+                serde_json::from_slice(&reply).expect("reply is a ChallengeResponse");
+            assert_eq!(response.shard, shard);
+            assert_eq!(response.nonce, challenge.nonce);
+            assert_eq!(response.openings.len(), challenge.leaves.len());
+            assert!(
+                verify_storage_challenge(&challenge, &response, shard_root).is_ok(),
+                "the openings verify against the shard root"
+            );
+        });
+    }
 }

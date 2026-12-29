@@ -92,6 +92,9 @@ pub struct ChallengeResponse {
     pub openings: Vec<LeafOpening>,
     /// Nonce echoed back.
     pub nonce: u64,
+    /// The shard root the openings are proven against, so a remote verifier
+    /// can check them without a separate round trip.
+    pub shard_root: Hash,
 }
 
 /// A validator's signed vote for one proposal.

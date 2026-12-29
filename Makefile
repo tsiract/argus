@@ -126,3 +126,6 @@ devnet: ## Run the two-node QUIC devnet (asserts a snapshot-commit exchange)
 
 devnet-validators: ## Run two validator processes; asserts both finalize a quorum commit (vote exchange)
 	./scripts/devnet-validators.sh
+
+devnet-query: ## Run a server + requester; asserts a verified query and challenge over QUIC
+	./scripts/devnet-query.sh

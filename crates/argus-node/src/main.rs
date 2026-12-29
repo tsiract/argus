@@ -130,6 +130,48 @@ struct Cli {
     /// used by `scripts/devnet.sh` to prove an exchange. Needs `--features libp2p`.
     #[arg(long, env = "ARGUS_ANNOUNCE")]
     announce: Option<String>,
+
+    /// One-shot requester mode: dial `--dial` peers, send each a `Query` with
+    /// `--ask-terms`, and verify the answer's inclusion proofs. Prints the hit
+    /// count and exits non-zero if a proof fails or a peer is unreachable.
+    /// Needs `--features libp2p`.
+    #[arg(long, env = "ARGUS_ASK_QUERY")]
+    ask_query: Option<String>,
+
+    /// Comma-separated search terms for `--ask-query`.
+    #[arg(long, env = "ARGUS_ASK_TERMS")]
+    ask_terms: Option<String>,
+
+    /// One-shot requester mode: dial `--dial` peers, send each a `Challenge`
+    /// for `--ask-shard` on `--ask-leaves`, and verify the openings against the
+    /// shard root the peer returns. Prints the result and exits non-zero on
+    /// failure. Needs `--features libp2p`.
+    #[arg(long, env = "ARGUS_ASK_CHALLENGE")]
+    ask_challenge: Option<String>,
+
+    /// The shard id (decimal) for `--ask-challenge`.
+    #[arg(long, env = "ARGUS_ASK_SHARD")]
+    ask_shard: Option<u16>,
+
+    /// Comma-separated leaf indexes for `--ask-challenge`.
+    #[arg(long, env = "ARGUS_ASK_LEAVES")]
+    ask_leaves: Option<String>,
+
+    /// Server mode: hold a shard of this id with deterministic leaves (one
+    /// per index, 0..256) so a peer can challenge it. Needs `--features
+    /// libp2p`.
+    #[arg(long, env = "ARGUS_HOLD_SHARD")]
+    hold_shard: Option<u16>,
+
+    /// Requester mode: submit a signed CrawledDoc for `--submit-url` with
+    /// `--submit-content` to each dialed peer, so they index it. Then
+    /// `--ask-query` can hit it. Needs `--features libp2p`.
+    #[arg(long, env = "ARGUS_SUBMIT_URL")]
+    submit_url: Option<String>,
+
+    /// The page content for `--submit-url`.
+    #[arg(long, env = "ARGUS_SUBMIT_CONTENT")]
+    submit_content: Option<String>,
 }
 
 /// Optional subcommands. Absent → run one node from the flags above.
@@ -211,6 +253,18 @@ fn log_resources(resources: &ResourceLimits) {
 async fn run_node(cli: Cli, config: NodeConfig) -> Result<()> {
     tracing::info!(roles = ?config.roles, phase = ?config.phase, "argus-node starting");
     log_resources(&config.resources);
+
+    // One-shot requester mode: answer a Query or Challenge against a dialed
+    // peer, verify the reply, and exit. Used by the devnet script to prove the
+    // live query/challenge halves with two real binaries.
+    #[cfg(feature = "libp2p")]
+    if cli.ask_query.is_some() || cli.ask_challenge.is_some() {
+        return run_ask(&cli).await;
+    }
+    #[cfg(not(feature = "libp2p"))]
+    if cli.ask_query.is_some() || cli.ask_challenge.is_some() {
+        bail!("--ask needs a build with --features libp2p");
+    }
 
     // Storage engine (skeleton: in-memory CAS + capacity guard).
     let guard = CapacityGuard::new(config.storage_capacity_bytes, config.storage_reserve_bytes);
@@ -519,6 +573,16 @@ async fn boot_network(cli: &Cli, config: &NodeConfig) -> Result<()> {
         .context("installing the wire request responder")?;
     // A clone for the PoC re-fetch ticker; the api surface owns the original.
     let resolver = Arc::clone(&responder);
+
+    // Server mode: hold a shard so a peer can challenge it (used by the devnet
+    // script to prove the live Challenge half with real binaries).
+    if let Some(shard_id) = cli.hold_shard {
+        let leaves: Vec<argus_core::crypto::Hash> = (0u32..256)
+            .map(|i| argus_core::crypto::Hash::of(&i.to_le_bytes()))
+            .collect();
+        responder.hold_shard(argus_core::ids::ShardId(shard_id), leaves);
+        tracing::info!(shard = shard_id, "held a shard for challenges");
+    }
 
     // The query role's HTTP surface at `api_bind`: `/health`, `/search`,
     // `/stats`, `/metrics`. It shares the responder's index, so `/search`
@@ -1111,6 +1175,176 @@ fn report_health(instances: &[Instance]) {
             ),
         }
     }
+}
+
+/// One-shot requester mode: dial each `--dial` peer, send it a Query (when
+/// `--ask-query` is set) and/or a Challenge (when `--ask-challenge` is set),
+/// verify the reply client-side, and print the result. Exits non-zero if any
+/// peer is unreachable or any proof fails. This proves the live query/challenge
+/// halves with two real binaries.
+#[cfg(feature = "libp2p")]
+async fn run_ask(cli: &Cli) -> Result<()> {
+    use argus_core::ids::ShardId;
+    use argus_core::merkle::verify_inclusion;
+    use argus_core::wire::{Challenge, Query};
+    use argus_net::{GenesisSpec, Libp2pConfig, Libp2pNetwork, PeerNetwork};
+
+    let genesis = match cli.network.as_deref() {
+        None | Some("argus-mainnet") => GenesisSpec::mainnet(),
+        Some(name) => GenesisSpec::local(name),
+    };
+    let identity_seed = resolve_identity_seed(cli, &cli.key_path.clone().unwrap_or_default())?;
+    let net = Libp2pNetwork::new(Libp2pConfig {
+        network_id: genesis.network_id,
+        identity_seed,
+        listen: Vec::new(),
+        max_peers_per_subnet: 8,
+    })
+    .await
+    .context("building the requester network")?;
+
+    // Dial each peer, then wait for the handshake so the peer list is live.
+    for addr in &cli.dial {
+        net.bootstrap(addr)
+            .await
+            .with_context(|| format!("dialing {addr}"))?;
+    }
+    let peers = {
+        let mut connected = Vec::new();
+        for _ in 0..200 {
+            let now = net.peers().to_vec();
+            if !now.is_empty() {
+                connected = now;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if connected.is_empty() {
+            bail!("no peers dialed; pass at least one --dial multiaddr");
+        }
+        connected
+    };
+
+    // Optional: submit a signed CrawledDoc to each peer so they index it, then
+    // the query below can hit it.
+    if let (Some(url), Some(content)) = (&cli.submit_url, &cli.submit_content) {
+        let signer = argus_net::Ed25519Signer::from_seed(&identity_seed);
+        let doc = argus_crawler::sign_doc(content.as_bytes(), url, 0, Vec::new(), &signer);
+        let payload = serde_json::to_vec(&doc).context("serialize submitted doc")?;
+        for peer in &peers {
+            let reply = net
+                .request(*peer, &payload)
+                .await
+                .with_context(|| format!("submit doc to {peer}"))?;
+            if reply.is_empty() {
+                eprintln!("WARN: submit to {peer} was rejected (empty reply)");
+            }
+        }
+        // Give the servers a moment to admit before querying.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+
+    let mut failures = 0usize;
+    for peer in &peers {
+        // The terms come from --ask-terms; --ask-query only enables the query.
+        let terms_arg = cli.ask_terms.as_deref().or(cli.ask_query.as_deref());
+        if let Some(terms) = terms_arg {
+            let terms: Vec<String> = terms.split(',').map(|t| t.trim().to_owned()).collect();
+            let query = Query {
+                terms,
+                limit: 10,
+                snapshot: None,
+                nonce: 1,
+            };
+            let payload = serde_json::to_vec(&query).context("serialize query")?;
+            let reply = net
+                .request(*peer, &payload)
+                .await
+                .with_context(|| format!("query to {peer}"))?;
+            if reply.is_empty() {
+                eprintln!("FAIL: empty query reply from {peer}");
+                failures += 1;
+                continue;
+            }
+            let response: argus_core::wire::QueryResponse =
+                serde_json::from_slice(&reply).context("parse query reply")?;
+            let mut ok = true;
+            for (hit, proof) in response.hits.iter().zip(&response.proofs) {
+                if !verify_inclusion(
+                    response.postings_root,
+                    argus_query::posting_leaf(hit),
+                    proof,
+                ) {
+                    eprintln!("FAIL: inclusion proof invalid for hit {:?}", hit.doc_id);
+                    ok = false;
+                }
+            }
+            if ok && response.hits.is_empty() && cli.submit_url.is_some() {
+                // We submitted a doc, so the query should hit it; an empty
+                // answer means the submit did not land in time.
+                eprintln!("FAIL: query to {peer} returned 0 hits though we submitted a doc");
+                failures += 1;
+            } else if ok {
+                println!(
+                    "OK: query to {peer} returned {} hit(s), all proofs valid",
+                    response.hits.len()
+                );
+            } else {
+                failures += 1;
+            }
+        }
+
+        if let Some(shard_id) = cli.ask_shard {
+            let leaves: Vec<u64> = cli
+                .ask_leaves
+                .as_deref()
+                .unwrap_or("0")
+                .split(',')
+                .filter_map(|l| l.trim().parse().ok())
+                .collect();
+            let challenge = Challenge {
+                shard: ShardId(shard_id),
+                leaves,
+                epoch: argus_core::time::Epoch(1),
+                nonce: 2,
+            };
+            let payload = serde_json::to_vec(&challenge).context("serialize challenge")?;
+            let reply = net
+                .request(*peer, &payload)
+                .await
+                .with_context(|| format!("challenge to {peer}"))?;
+            if reply.is_empty() {
+                eprintln!("FAIL: empty challenge reply from {peer}");
+                failures += 1;
+                continue;
+            }
+            let response: argus_core::wire::ChallengeResponse =
+                serde_json::from_slice(&reply).context("parse challenge reply")?;
+            // The reply carries the shard root, so the requester verifies
+            // openings against it without a separate round trip.
+            let ok = argus_storage::proofs::verify_storage_challenge(
+                &challenge,
+                &response,
+                response.shard_root,
+            )
+            .is_ok();
+            if ok {
+                println!(
+                    "OK: challenge to {peer} for shard {shard_id} verified ({} openings)",
+                    response.openings.len()
+                );
+            } else {
+                eprintln!("FAIL: challenge openings invalid from {peer}");
+                failures += 1;
+            }
+        }
+    }
+
+    if failures > 0 {
+        bail!("{failures} ask(s) failed");
+    }
+    println!("ask: all peers answered and verified");
+    Ok(())
 }
 
 #[cfg(test)]

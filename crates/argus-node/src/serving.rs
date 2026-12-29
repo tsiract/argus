@@ -98,10 +98,16 @@ impl DaemonResponder {
     #[must_use]
     #[allow(dead_code)]
     pub fn answer_query_for(&self, payload: &[u8]) -> Vec<u8> {
+        // One span per answered query, on the path the HTTP /search and the
+        // wire Query both share, so a span tree is visible whether the answer
+        // came over the API or a peer.
+        let span = tracing::info_span!("answer_query");
+        let _span = span.enter();
         let Ok(query) = serde_json::from_slice::<Query>(payload) else {
             return Vec::new();
         };
         let hits = self.query_hits(&query);
+        tracing::debug!(hits = hits.len(), "answer_query hit");
         let leaves: Vec<Hash> = hits.iter().map(posting_leaf).collect();
         let tree = MerkleTree::new(leaves);
         let proofs: Vec<_> = (0..hits.len())
@@ -349,6 +355,70 @@ mod tests {
         let echoed: CrawledDoc = serde_json::from_slice(&reply).expect("reply is the admitted doc");
         assert_eq!(echoed.doc_id, doc.doc_id);
         assert_eq!(responder.index_len(), 1);
+    }
+
+    // A fmt subscriber writing to a shared buffer, with span creation enabled,
+    // so a test can assert the span tree the answer path creates.
+    #[derive(Clone, Default)]
+    struct SharedWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for SharedWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("buffer").extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn answering_a_query_creates_an_answer_query_span_with_the_hit_count() {
+        use tracing_subscriber::fmt::format::FmtSpan;
+        use tracing_subscriber::prelude::*;
+
+        let buffer = SharedWriter::default();
+        let reader = buffer.clone();
+        let subscriber = tracing_subscriber::registry().with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(move || reader.clone())
+                .with_ansi(false)
+                .with_span_events(FmtSpan::NEW),
+        );
+
+        let (doc, crawler) = make_doc();
+        let payload = payload_of(&doc);
+        let responder = DaemonResponder::new(daemon_node());
+        let request = request_for(&doc, Some(crawler.verifying_key()), &payload);
+        assert!(!responder.respond(&request).is_empty());
+
+        // Build a query for the term the doc contains and answer it under the
+        // recorder subscriber.
+        let query = Query {
+            terms: vec!["argus".to_owned()],
+            limit: 10,
+            snapshot: None,
+            nonce: 0,
+        };
+        let wire = serde_json::to_vec(&query).expect("query serializes");
+
+        tracing::subscriber::with_default(subscriber, || {
+            let _ = responder.answer_query_for(&wire);
+        });
+
+        let text =
+            String::from_utf8(buffer.0.lock().expect("buffer").clone()).expect("log is utf8");
+        // The span is created and the hit-count event fires under it. Assert on
+        // the literal log lines so the failure message shows exactly what was
+        // logged if something drifts.
+        assert!(
+            text.contains("answer_query: argus_node::serving: new"),
+            "expected the answer_query span to be created, got:\n{text}"
+        );
+        assert!(
+            text.contains("answer_query hit hits=1"),
+            "expected the hit-count event under the span, got:\n{text}"
+        );
     }
 
     #[test]

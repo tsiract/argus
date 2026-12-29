@@ -316,11 +316,15 @@ async fn search(
     // handler uses, so an HTTP answer is exactly what a peer gets.
     let terms: Vec<String> = params.q.split_whitespace().map(str::to_owned).collect();
     let query = Query {
-        terms,
+        terms: terms.clone(),
         limit,
         snapshot: None,
         nonce: 0,
     };
+    // One span per search request, so the JSON log lines nest under it and the
+    // tree can later be exported as OTel traces without changing the handlers.
+    let span = tracing::info_span!("search", terms = ?terms, limit);
+    let _span = span.enter();
     let payload = serde_json::to_vec(&query).unwrap_or_default();
     let reply = state.responder.answer_query_for(&payload);
     let Ok(response): std::result::Result<QueryResponse, serde_json::Error> =

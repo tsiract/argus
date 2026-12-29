@@ -115,7 +115,10 @@ plan when they become necessary; **shipped** entries are struck through and kept
 - **Observability** — `GET /metrics` (JSON runtime counters) and `argus doctor` ship
   ([07-phase-hardening.md](07-phase-hardening.md)); a Prometheus exposition format ships too
   (`GET /metrics/prom` on the query-role API, the live counters as Prometheus text format
-  `text/plain; version=0.0.4`, tested end to end). **Still open:** OTel traces.
+  `text/plain; version=0.0.4`, tested end to end). Span instrumentation also ships: the
+  `/search` handler and the shared answer path run inside `search` / `answer_query` spans, so
+  the log shows a span tree today (verified live) and the tree can be exported as OTel traces
+  later. **Still open:** the OTel export itself (a collector plus the `opentelemetry` deps).
 - ~~**Local devnet** — one command to spin N nodes with a shared genesis.~~
       Shipped: `make devnet` — now a two-process real-QUIC `SnapshotCommit` exchange
       ([`scripts/devnet.sh`](../scripts/devnet.sh)).

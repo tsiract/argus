@@ -16,6 +16,15 @@ default = []
 # The real QUIC/gossipsub transport. Off by default to keep the skeleton build
 # dependency-light; enable to run a node that actually speaks the wire.
 libp2p = ["argus-net/libp2p"]
+# Export the node's span tree to an OpenTelemetry collector (OTLP/HTTP).
+# Off by default to keep the default build dependency-light; enable with
+# ARGUS_OTLP_ENDPOINT to ship traces.
+otel = [
+    "dep:opentelemetry",
+    "dep:opentelemetry_sdk",
+    "dep:opentelemetry-otlp",
+    "dep:tracing-opentelemetry",
+]
 # Test-only helpers (the `MockNetwork` demo). Not production.
 testing = ["argus-net/testing"]
 
@@ -43,6 +52,10 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 anyhow.workspace = true
+opentelemetry = { workspace = true, optional = true }
+opentelemetry_sdk = { workspace = true, optional = true, features = ["testing"] }
+opentelemetry-otlp = { workspace = true, optional = true }
+tracing-opentelemetry = { workspace = true, optional = true }
 
 [lints]
 workspace = true

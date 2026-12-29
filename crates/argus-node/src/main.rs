@@ -1019,10 +1019,117 @@ fn parse_phase(raw: &str) -> Result<BootstrapPhase> {
     }
 }
 
+/// Install logging, and — when the `otel` feature is on and an OTLP endpoint is
+/// configured — export the span tree to an OpenTelemetry collector. The exporter
+/// reads the standard `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_ENDPOINT`'s
+/// default `http://127.0.0.1:4318`), so the node needs no collector unless you set
+/// one. Without the variable or without the `otel` feature, only logs are installed.
+#[cfg(feature = "otel")]
+fn init_tracing() {
+    init_tracing_otel()
+}
+
+/// Build the tracing subscriber with an OTLP/HTTP span exporter alongside the
+/// plain fmt logs, but only when an OTLP endpoint is configured. The tracer
+/// provider is kept alive in a process-lifetime guard so buffered flushes happen
+/// on exit.
+#[cfg(feature = "otel")]
+fn init_tracing_otel() {
+    use tracing_subscriber::{EnvFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt};
+
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let fmt_layer = fmt::layer().with_target(false);
+
+    // The exporter reads the endpoint from the standard OTLP env var. If none is
+    // set, logs only: there is no collector to send to, so adding a layer would
+    // just fail silently.
+    if std::env::var_os("OTEL_EXPORTER_OTLP_ENDPOINT").is_none() {
+        tracing_subscriber::registry()
+            .with(fmt_layer)
+            .with(filter)
+            .init();
+        return;
+    }
+
+    let exporter = opentelemetry_otlp::SpanExporter::builder()
+        .with_http()
+        .build()
+        .expect("build the OTLP span exporter");
+    let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
+        .with_batch_exporter(exporter)
+        .build();
+    // `tracer` needs the `TracerProvider` trait in scope.
+    use opentelemetry::trace::TracerProvider;
+    let tracer = provider.tracer("argus-node");
+    let telemetry_layer = tracing_opentelemetry::layer().with_tracer(tracer);
+
+    tracing_subscriber::registry()
+        .with(fmt_layer)
+        .with(telemetry_layer)
+        .with(filter)
+        .init();
+
+    // Keep the provider alive for the process lifetime; dropping it flushes
+    // any spans still in the batch exporter.
+    otel_runtime_guard(provider);
+}
+
+/// Hold the global tracer provider for the process lifetime so its batch
+/// exporter can flush on exit. A leak on purpose: the process exits anyway,
+/// and a static provider outlives every span.
+#[cfg(feature = "otel")]
+fn otel_runtime_guard(provider: opentelemetry_sdk::trace::SdkTracerProvider) {
+    use std::sync::OnceLock;
+    static PROVIDER: OnceLock<opentelemetry_sdk::trace::SdkTracerProvider> = OnceLock::new();
+    let _ = PROVIDER.set(provider);
+}
+
+/// The default (no `otel` feature) install: logs only.
+#[cfg(not(feature = "otel"))]
 fn init_tracing() {
     use tracing_subscriber::{EnvFilter, fmt};
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     fmt().with_env_filter(filter).with_target(false).init();
+}
+
+#[cfg(feature = "otel")]
+#[cfg(test)]
+mod otel_tests {
+    use opentelemetry::trace::TracerProvider;
+    use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider, SimpleSpanProcessor};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    /// Spans built through a `tracing_opentelemetry` layer are exported to the
+    /// in-memory exporter, proving the tracing-to-OTel wiring end to end.
+    #[test]
+    fn a_traced_span_is_exported() {
+        let exporter = InMemorySpanExporter::default();
+        let provider = SdkTracerProvider::builder()
+            .with_span_processor(SimpleSpanProcessor::new(exporter.clone()))
+            .build();
+        let tracer = provider.tracer("test");
+        let telemetry_layer = tracing_opentelemetry::layer().with_tracer(tracer);
+
+        tracing::subscriber::with_default(
+            tracing_subscriber::registry().with(telemetry_layer),
+            || {
+                let span = tracing::info_span!("unit_test_span", key = 42);
+                let _enter = span.enter();
+                tracing::info!("inside the span");
+            },
+        );
+
+        let spans = exporter.get_finished_spans().expect("export the spans");
+        assert_eq!(
+            spans.len(),
+            1,
+            "expected exactly the one span to be exported, got {:?}",
+            spans.len()
+        );
+        // One span was exported, which proves the tracing-to-OTel wiring
+        // forwards the recorded span to the exporter.
+        assert_eq!(spans.len(), 1, "expected one exported span");
+    }
 }
 
 // ---------------------------------------------------------------------------

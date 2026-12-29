@@ -117,8 +117,13 @@ plan when they become necessary; **shipped** entries are struck through and kept
   (`GET /metrics/prom` on the query-role API, the live counters as Prometheus text format
   `text/plain; version=0.0.4`, tested end to end). Span instrumentation also ships: the
   `/search` handler and the shared answer path run inside `search` / `answer_query` spans, so
-  the log shows a span tree today (verified live) and the tree can be exported as OTel traces
-  later. **Still open:** the OTel export itself (a collector plus the `opentelemetry` deps).
+  the log shows a span tree today (verified live). The OTel export ships too: behind the
+  `otel` feature, `init_tracing` builds an OTLP/HTTP span exporter pointed at
+  `OTEL_EXPORTER_OTLP_ENDPOINT` and a `tracing_opentelemetry` layer, so the span tree is
+  exported to a collector (verified live against a collector that received the
+  `POST /v1/traces` batch). A test proves a traced span is exported
+  (`otel_tests::a_traced_span_is_exported`). The default build stays logs-only and
+  dependency-light.
 - ~~**Local devnet** — one command to spin N nodes with a shared genesis.~~
       Shipped: `make devnet` — now a two-process real-QUIC `SnapshotCommit` exchange
       ([`scripts/devnet.sh`](../scripts/devnet.sh)).

@@ -50,6 +50,15 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 clap = { version = "4", features = ["derive", "env"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# OpenTelemetry: export the node's span tree to a collector (OTLP/HTTP). The
+# exporter and SDK are behind argus-node's `otel` feature so the default build
+# stays dependency-light. The in-memory exporter (used by tests) needs no
+# collector.
+opentelemetry = "0.32"
+opentelemetry_sdk = { version = "0.32", features = ["rt-tokio"] }
+opentelemetry-otlp = { version = "0.32", default-features = false, features = ["http-proto", "trace", "reqwest-blocking-client"] }
+# tracing-opentelemetry 0.33 pairs with opentelemetry 0.32.
+tracing-opentelemetry = "0.33"
 
 # --- transport (opt-in heavyweight; consumers mark it optional) ---
 # QUIC (TLS 1.3 built in) + gossipsub broadcast + request/response + identify,

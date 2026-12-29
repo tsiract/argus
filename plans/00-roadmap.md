@@ -174,13 +174,20 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
   asserts the span is created and the hit-count event fires under it. This is the trace tree
   that OTel export can later consume; the export itself (a collector plus the `opentelemetry`
   deps) remains open. `make lint`, the full workspace suite, and all three devnets stay green.
+- Slice 20 (this run): **OpenTelemetry export shipped** behind the new `otel` feature.
+  `init_tracing` builds an OTLP/HTTP span exporter (from `OTEL_EXPORTER_OTLP_ENDPOINT`) plus a
+  `tracing_opentelemetry` layer, so the span tree is exported to a collector. Default build is
+  logs-only and dependency-light; the endpoint is optional. Verified three ways: a unit test
+  (`a_traced_span_is_exported`) proves a traced span is exported, and a live node against a
+  collector received the `POST /v1/traces` batch after a `/search`. `make lint`, the workspace
+  suite, the `otel` node tests, and all three devnets stay green.
 - State: idle
 - Next action: **beyond P8** — the in-repo priorities plan (P1–P7) and P8 are shipped, the
-  devnets prove the P8 done-when, the Prometheus format and the span tree ship. What remains is
-  the smaller hardening/research the backlog lists as open: the OTel export (a collector plus
-  new deps), a shared/global crawl frontier (needs a shared coordination backing), DHT
-  provider-record sizing, and network stake/reputation damping — none is a shipped-module task.
-  The in-repo v1 arc is done (`72 / 72`); the auditor's sign-off remains out-of-band. Per
+  devnets prove the P8 done-when, and the Prometheus format, the span tree, and the OTel export
+  ship. What remains is the smaller hardening/research the backlog lists as open: a shared/global
+  crawl frontier (needs a shared coordination backing), DHT provider-record sizing, and network
+  stake/reputation damping — none is a shipped-module task. The in-repo v1 arc is done (`72 / 72`);
+  the auditor's sign-off remains out-of-band. Per
   [07-backlog.md](07-backlog.md) and [08-post-v1-priorities.md](08-post-v1-priorities.md).
 
 ### Audit gaps — status

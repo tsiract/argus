@@ -223,13 +223,25 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
   all three devnets pass. Note: the live `the_diversity_cap_refuses_an_eclipse_over_the_wire`
   test fails deterministically in this sandbox on the base commit too (environment), and is
   libp2p-gated so it is not in `make test`.
+- Slice 27 (this run): **the `libp2p` feature build is warning-free and the crawl-lie test
+  no longer hangs.** `cargo clippy --workspace --all-targets --features libp2p -- -D warnings`
+  passes, and so does the default-feature lint. The hang was the test's HTTP server thread
+  blocked in a *blocking* `accept`: joining it after the resolver finished could never return,
+  because another thread cannot interrupt a blocked `accept` (dropping a cloned listener handle
+  did not close the socket either). The server loop is now non-blocking with a 50 ms poll and an
+  atomic stop flag, so the join returns; the test also drops its QUIC networks before the
+  runtime ends. `two_nodes_exchange_a_crawl_and_resolve_a_lie` passes in 0.18s. The
+  `libp2p`-gated `VoteSignerResponder` needed `#[cfg_attr(not(test), allow(dead_code))]` so the
+  default build sees it as live. Test results: full workspace suite green (default), all
+  `argus-node` libp2p tests green (38 unit + 2 economy + 8 frozen params).
 - State: idle
 - Next action: **beyond P8** — the in-repo priorities plan (P1–P7) and P8 are shipped, the
   devnets prove the P8 done-when, and the Prometheus format, span tree, OTel export,
-  stake/reputation damping, damped rank order, and DHT store caps all ship. What remains is the
-  smaller hardening/research the backlog lists as open: a shared/global crawl frontier (needs a
-  shared coordination backing) and routing-table diversity. The in-repo v1 arc is done (`72 / 72`);
-  the auditor's sign-off remains out-of-band. Per
+  stake/reputation damping, damped rank order, DHT store caps, and the clean `libp2p`-feature
+  build and test all ship. What remains is the smaller hardening/research the backlog lists as
+  open: a shared/global crawl frontier (needs a shared coordination backing) and
+  routing-table diversity. The in-repo v1 arc is done (`72 / 72`); the auditor's sign-off
+  remains out-of-band. Per
   [07-backlog.md](07-backlog.md) and [08-post-v1-priorities.md](08-post-v1-priorities.md).
 
 ### Audit gaps — status

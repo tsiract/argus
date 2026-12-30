@@ -941,6 +941,10 @@ impl Driver {
                 self.begin_handshake(peer_id);
             }
             SwarmEvent::ConnectionClosed { peer_id, .. } => {
+                // Keep the DHT routing table in lockstep with our peer set: a
+                // peer we evicted (or that was refused by the diversity cap)
+                // must not stay routable in Kademlia.
+                self.swarm.behaviour_mut().kad.remove_peer(&peer_id);
                 self.peer_subnet.remove(&peer_id);
                 self.peer_verifiers.remove(&peer_id);
                 if let Some(node) = self.peer_to_node.remove(&peer_id) {
@@ -1377,6 +1381,17 @@ mod tests {
         false
     }
 
+    /// Wait until `net` no longer lists `want` among its peers, or give up.
+    async fn wait_until_gone(net: &Libp2pNetwork, gone: NodeId) -> bool {
+        for _ in 0..200 {
+            if !net.peers().contains(&gone) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        false
+    }
+
     /// Query the DHT for `shard`'s holders until `want` appears, or give up.
     async fn wait_for_providers(net: &Libp2pNetwork, shard: ShardId, want: NodeId) -> bool {
         for _ in 0..60 {
@@ -1546,6 +1561,28 @@ mod tests {
             .parse()
             .expect("v6 b");
         assert_eq!(subnet_from_multiaddr(&v6a), subnet_from_multiaddr(&v6b));
+    }
+
+    #[tokio::test]
+    async fn a_closed_connection_is_removed_from_the_peer_set() {
+        // Dial a peer, wait for it to be admitted, then drop the dialer so the
+        // connection closes. The hub must evict it from its peer set (and the
+        // routing table must not keep it).
+        let hub = Libp2pNetwork::new(config(0xd1)).await.expect("hub");
+        let hub_addr = wait_for_listen(&hub).await;
+        let dialer = Libp2pNetwork::new(config(0xd2)).await.expect("dialer");
+        let dial_addr = format!("{hub_addr}/p2p/{}", hub.local_peer_id());
+        let dialer_node = dialer.node_id();
+        assert!(dialer.dial(&dial_addr).await.is_ok(), "dial ok");
+        assert!(
+            wait_for_peer(&hub, dialer_node).await,
+            "hub never admitted the dialer"
+        );
+
+        // Drop the dialer: its connections close and it evicts the hub.
+        drop(dialer);
+        let gone = wait_until_gone(&hub, dialer_node).await;
+        assert!(gone, "hub still holds the dialer after it closed");
     }
 
     #[tokio::test]

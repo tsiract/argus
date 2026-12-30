@@ -82,7 +82,7 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
 - Module: **post-v1 P8 — node serving loop + open protocol gaps — in progress.** The in-repo v1
   arc (phases 01–07) is unchanged at `72 / 72`; post-v1 work is tracked separately and does not
   move that tally.
-- Task: last finished was **P8 slice 28** (the eclipse/wire diversity test fixed — the dialers were dialing the hub with the wrong network id — and the `libp2p`-feature clippy build is clean too), after **P8 slice 27** (the crawl-lie hang fixed).
+- Task: last finished was **P8 slice 29** (routing-table staleness fixed on connection close — `kad.remove_peer` in the `ConnectionClosed` arm, peer-set eviction test added), after **P8 slice 28** (the eclipse/wire diversity test fixed).
   The finished work was: `the_diversity_cap_refuses_an_eclipse_over_the_wire` passes, both feature-config lint and clippy pass, and all three devnets plus the full test suites pass.
 - Slice 27 detail: last finished was **P8 slice 11** (cross-crawler PoC disagreement resolver), after
   slice 10 (signed vote exchange over the wire). Slice 10: two live validators co-sign without
@@ -225,6 +225,16 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
   all three devnets pass. Note: the live `the_diversity_cap_refuses_an_eclipse_over_the_wire`
   test fails deterministically in this sandbox on the base commit too (environment), and is
   libp2p-gated so it is not in `make test`.
+- Slice 29 (this run): **routing-table staleness fixed on connection close.**
+  `SwarmEvent::ConnectionClosed` now calls `kad.remove_peer(&peer_id)` before
+  dropping the peer from the subnet/verifier/peer-to-node maps, so an evicted or
+  diversity-refused peer can no longer stay routable in Kademlia. The attempted
+  `kad_has_peer`/`Command::KadHasPeer` accessor (which needed private kbucket
+  internals) was dropped; membership is observed through the peer set instead.
+  Added `a_closed_connection_is_removed_from_the_peer_set` (dial → admit →
+  drop dialer → assert eviction) and kept `wait_until_gone`. Verified: `make lint`,
+  `cargo clippy --workspace --all-targets --features libp2p -- -D warnings`,
+  `cargo test --features libp2p -p argus-net` (39), `cargo test --workspace`.
 - Slice 28 (this run): **the eclipse test is fixed and the `libp2p` feature build is
   clippy-clean too.** `the_diversity_cap_refuses_an_eclipse_over_the_wire` dialed the
   hub with the `devnet` genesis id while the hub itself used the `eclipse` id, so every
@@ -253,11 +263,11 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
 - State: idle
 - Next action: **beyond P8** — the in-repo priorities plan (P1–P7) and P8 are shipped, the
   devnets prove the P8 done-when, and the Prometheus format, span tree, OTel export,
-  stake/reputation damping, damped rank order, DHT store caps, and the clean `libp2p`-feature
-  build and test all ship. What remains is the smaller hardening/research the backlog lists as
-  open: a shared/global crawl frontier (needs a shared coordination backing) and
-  routing-table diversity. The in-repo v1 arc is done (`72 / 72`); the auditor's sign-off
-  remains out-of-band. Per
+  stake/reputation damping, damped rank order, DHT store caps, the clean `libp2p`-feature
+  build and test, and routing-table staleness on connection close all ship. What remains is
+  the smaller hardening/research the backlog lists as open: a shared/global crawl frontier
+  (needs a shared coordination backing). The in-repo v1 arc is done (`72 / 72`); the
+  auditor's sign-off remains out-of-band. Per
   [07-backlog.md](07-backlog.md) and [08-post-v1-priorities.md](08-post-v1-priorities.md).
 
 ### Audit gaps — status

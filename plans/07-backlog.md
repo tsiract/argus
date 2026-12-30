@@ -94,8 +94,10 @@ plan when they become necessary; **shipped** entries are struck through and kept
 - ~~**Node serving half** — the daemon's per-request `Query` / `Challenge` / `CrawledDoc` handlers.~~
       Promoted to [08 · P8](08-post-v1-priorities.md#p8--node-serving-loop--open-protocol-gaps).
 - **NAT traversal** — relay/DCUtR for home hosters.
-- **DHT sizing** — the DHT ships; open is routing-table diversity. (Provider-record caps
-  shipped in slice 23.)
+- **DHT sizing** — the DHT ships. Provider-record caps shipped in slice 23, and
+  routing-table staleness on connection close shipped in slice 29 (`kad.remove_peer` in
+  the `ConnectionClosed` arm). Routing-table *diversity* (per-subnet spread inside
+  Kademlia) remains research.
 - **Shared crawl frontier** — a frontier shared by concurrent crawlers: dedup by URL hash
   plus a per-host minimum interval so they do not double-fetch or hammer a host.
   **Shipped:** `SharedFrontier` in `argus-crawler` (tested with two crawlers over 25 URLs),

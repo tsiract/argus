@@ -1218,6 +1218,18 @@ mod tests {
         }
     }
 
+    /// A network config on the given network id, so a test can put the dialers
+    /// and the hub on the same genesis spec (a different id refuses the handshake
+    /// as a network mismatch before the diversity cap is reached).
+    fn config_on(seed: u8, network_id: NetworkId) -> Libp2pConfig {
+        Libp2pConfig {
+            network_id,
+            identity_seed: [seed; 32],
+            listen: vec!["/ip4/127.0.0.1/udp/0/quic-v1".to_owned()],
+            max_peers_per_subnet: 8,
+        }
+    }
+
     /// The DHT store caps are enforced by libp2p-kad's `MemoryStore` when built
     /// with the project's config: a record past `max_records` is refused, and so
     /// is a third provider for one key past `max_providers_per_key`.
@@ -1552,11 +1564,27 @@ mod tests {
         let hub_addr = wait_for_listen(&hub).await;
         let dial_addr = format!("{hub_addr}/p2p/{}", hub.local_peer_id());
 
-        let first = Libp2pNetwork::new(config(0xb1)).await.expect("first");
-        let second = Libp2pNetwork::new(config(0xb2)).await.expect("second");
+        // The dialers must be on the hub's network: a different network id
+        // refuses the handshake as a mismatch before the diversity cap runs.
+        let dialer_network = GenesisSpec::local("eclipse").network_id;
+        let first = Libp2pNetwork::new(config_on(0xb1, dialer_network))
+            .await
+            .expect("first");
+        let second = Libp2pNetwork::new(config_on(0xb2, dialer_network))
+            .await
+            .expect("second");
 
-        // The first peer in the subnet is admitted and held.
-        assert!(first.dial(&dial_addr).await.is_ok(), "first peer admitted");
+        // The first peer in the subnet is admitted and held. A first dial can
+        // race the hub's listener backlog, so retry a few times.
+        let mut first_dial_ok = false;
+        for _ in 0..50 {
+            if first.dial(&dial_addr).await.is_ok() {
+                first_dial_ok = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(first_dial_ok, "first peer admitted");
         assert!(
             wait_for_peer(&hub, first.node_id()).await,
             "hub never admitted the first peer"

@@ -172,8 +172,9 @@ impl WireResponder for ConsensusResponder {
 ///
 /// The leader asks each peer for its vote and verifies it under the peer's key
 /// from the transport, so no peer needs the leader's key.
-#[cfg_attr(not(test), allow(dead_code))]
-#[allow(dead_code)]
+// Live only when the libp2p feature builds the wire responder path; the
+// default build never constructs it, so silence dead code there.
+#[cfg_attr(not(feature = "libp2p"), allow(dead_code))]
 pub struct VoteSignerResponder {
     signer: argus_net::Ed25519Signer,
 }

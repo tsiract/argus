@@ -740,7 +740,7 @@ impl Driver {
                     .peer_verifiers
                     .iter()
                     .filter_map(|(peer, verifier)| {
-                        peer_to_node.get(peer).map(|node| (*node, verifier.clone()))
+                        peer_to_node.get(peer).map(|node| (*node, *verifier))
                     })
                     .collect();
                 let _ = reply.send(snapshot);

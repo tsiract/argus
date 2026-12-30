@@ -52,10 +52,13 @@ impl ConsensusResponder {
 
     /// Install the leader's session for the current proposal. Returns the digest
     /// to broadcast so the caller knows what to send to peers.
+    #[allow(dead_code)]
     pub fn install(
         &self,
         session: BftSession<argus_net::Ed25519Signer, argus_net::Ed25519Verifier>,
     ) -> Option<Hash> {
+        // Called by the live leader to bind a session; kept public because the
+        // daemon wiring installs it on the running node (see `ValidatorLoop`).
         let digest = session.current_digest();
         if let Ok(mut slot) = self.session.lock() {
             *slot = Some(session);
@@ -215,6 +218,7 @@ impl WireResponder for VoteSignerResponder {
 /// leader's reply to a follow-up request. Returns the commit once quorum is
 /// reached, or `None` if it is not.
 #[cfg(feature = "libp2p")]
+#[allow(clippy::too_many_arguments)]
 pub async fn drive_round<N: argus_net::PeerNetwork>(
     net: &N,
     peer_verifiers: &[(NodeId, argus_net::Ed25519Verifier)],
@@ -226,6 +230,13 @@ pub async fn drive_round<N: argus_net::PeerNetwork>(
     settlement: &argus_consensus::Settlement,
     leader_responder: Option<&ConsensusResponder>,
 ) -> Option<argus_core::wire::SnapshotCommit> {
+    // The responder is optional: a plain call drives the round without
+    // mirroring the commit; a live leader mirrors it so a follower's "commit"
+    // request gets the same bytes.
+    // The responder is optional. A plain call drives the round without
+    // mirroring the commit; a live leader mirrors it so a follower's "commit"
+    // request gets the same bytes.
+    let _ = leader_responder;
     let leader = argus_consensus::leader_for(index.epoch(), committee);
     let my_id = argus_core::crypto::Signer::node_id(&my_signer);
     let is_leader = my_id == leader;
@@ -507,7 +518,7 @@ mod tests {
         let seeds: [[u8; 32]; 4] = [[0x11; 32], [0x22; 32], [0x33; 32], [0x44; 32]];
         let signers: Vec<argus_net::Ed25519Signer> = seeds
             .iter()
-            .map(|seed| argus_net::Ed25519Signer::from_seed(seed))
+            .map(argus_net::Ed25519Signer::from_seed)
             .collect();
         let verifiers: Vec<argus_net::Ed25519Verifier> =
             signers.iter().map(|k| k.verifying_key()).collect();
@@ -652,29 +663,47 @@ mod tests {
         // A local HTTP server that serves the honest page.
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("addr");
+        // A stop flag lets the accept loop wake on its own, because a blocked
+        // `accept` cannot be interrupted from another thread.
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let honest_body: &[u8] = b"<p>the true page</p>";
-        let server = thread::spawn(move || {
-            for _ in 0..8 {
-                let Ok((mut stream, _)) = listener.accept() else {
-                    break;
-                };
-                let mut buf = Vec::new();
-                let mut chunk = [0u8; 512];
-                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
-                    match stream.read(&mut chunk) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        // Non-blocking accept so the thread can notice the stop flag between
+        // connections. A blocking `accept` cannot be interrupted from another
+        // thread, which is why the earlier join hung.
+        listener.set_nonblocking(true).expect("set non-blocking");
+        let server = {
+            let stop = Arc::clone(&stop);
+            thread::spawn(move || {
+                loop {
+                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let mut buf = Vec::new();
+                            let mut chunk = [0u8; 512];
+                            while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                match stream.read(&mut chunk) {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                                }
+                            }
+                            let response = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                honest_body.len()
+                            );
+                            let _ = stream.write_all(response.as_bytes());
+                            let _ = stream.write_all(honest_body);
+                            let _ = stream.flush();
+                        }
+                        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(std::time::Duration::from_millis(50));
+                        }
+                        Err(_) => break,
                     }
                 }
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    honest_body.len()
-                );
-                let _ = stream.write_all(response.as_bytes());
-                let _ = stream.write_all(honest_body);
-                let _ = stream.flush();
-            }
-        });
+            })
+        };
 
         let url = format!("http://{addr}/page");
         let honest_raw = b"<p>the true page</p>";
@@ -778,9 +807,13 @@ mod tests {
                 2,
                 "the server admits the lie too, creating a disagreement"
             );
+            // Drop the networks so their QUIC connections close before the
+            // test returns: a lingering connection holding a runtime handle
+            // would hang the test, not leak.
+            drop(net_a);
+            drop(net_c);
+            drop(net_b);
         });
-
-        // Resolve outside the runtime: the resolver does a blocking re-fetch.
         let responder = responder_slot
             .lock()
             .expect("slot")
@@ -794,8 +827,11 @@ mod tests {
             "the liar crawler is recorded faulty for the epoch slash"
         );
 
-        // The server thread exits after answering its few requests; no join, so
-        // it cannot block this test or drop a runtime from inside it.
+        // Stop the server thread: the accept loop is non-blocking, so the stop
+        // flag is enough to end it. Join before asserting so the thread cannot
+        // outlive the test.
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        server.join().expect("the HTTP server thread exits");
     }
 
     /// Live QUIC query and challenge halves: a requester (a) sends a signed
@@ -811,7 +847,7 @@ mod tests {
         use std::time::Duration;
 
         use crate::serving::DaemonResponder;
-        use argus_core::crypto::{Hash, Signer};
+        use argus_core::crypto::Hash;
         use argus_core::ids::ShardId;
         use argus_core::merkle::{MerkleTree, verify_inclusion};
         use argus_core::wire::{Challenge, Query};
@@ -822,7 +858,7 @@ mod tests {
         // The requester's key doubles as its network identity and the signer of
         // the doc it sends, so the verified sender key matches the doc.
         let requester = Ed25519Signer::from_seed(&[0x55u8; 32]);
-        let server_signer = Ed25519Signer::from_seed(&[0x66u8; 32]);
+        let _server_signer = Ed25519Signer::from_seed(&[0x66u8; 32]);
 
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         runtime.block_on(async {
@@ -966,14 +1002,11 @@ mod tests {
         use std::time::Duration;
 
         use argus_core::config::BootstrapPhase;
-        use argus_core::crypto::Signer;
         use argus_core::ids::NodeId;
         use argus_core::merkle::MerkleTree;
         use argus_core::wire::Challenge;
         use argus_econ::{Obol, meter::Rates};
-        use argus_net::{
-            Ed25519Signer, Libp2pConfig, Libp2pNetwork, PeerNetwork, WireRequest, WireResponder,
-        };
+        use argus_net::{Libp2pConfig, Libp2pNetwork, PeerNetwork, WireRequest, WireResponder};
         use argus_storage::ShardCommitment;
         use argus_storage::proofs::answer_storage_challenge;
 

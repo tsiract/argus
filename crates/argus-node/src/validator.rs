@@ -366,7 +366,7 @@ impl ValidatorLoop {
                     co_signers.iter().map(|s| s.verifying_key()).collect();
                 let mut covered: Vec<argus_core::ids::NodeId> = co_signers
                     .iter()
-                    .map(|s| argus_core::crypto::Signer::node_id(s))
+                    .map(argus_core::crypto::Signer::node_id)
                     .collect();
                 // Add each peer's verifier from the snapshot so the local round
                 // can verify it (it still cannot sign for the peer).
@@ -478,7 +478,7 @@ impl ValidatorLoop {
         };
         // Only use the wire path when there is more than one member and this
         // node has peers; a single-member committee finalizes locally.
-        if committee.validators.len() < 2 || network.peers().len() < 1 {
+        if committee.validators.len() < 2 || network.peers().is_empty() {
             return self.tick_and_commit(network).await;
         }
         let Some(proposer) = self.proposer.clone() else {

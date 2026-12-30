@@ -716,7 +716,7 @@ async fn boot_network(cli: &Cli, config: &NodeConfig) -> Result<()> {
     // The shard commitments to sweep (from --commitment). Empty means the node
     // settles clean with no placements, as before.
     let commitments = parse_commitments(&cli.commitment)?;
-    let validator = config.roles.contains(&Role::Validator).then(|| async {
+    let validator = config.roles.contains(&Role::Validator).then_some(async {
         let proposer_seed = identity_seed;
         let proposer = argus_net::Ed25519Signer::from_seed(&proposer_seed);
         validator::ValidatorLoop::with_peer_committee(

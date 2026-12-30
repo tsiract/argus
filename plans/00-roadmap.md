@@ -82,7 +82,9 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
 - Module: **post-v1 P8 — node serving loop + open protocol gaps — in progress.** The in-repo v1
   arc (phases 01–07) is unchanged at `72 / 72`; post-v1 work is tracked separately and does not
   move that tally.
-- Task: last finished was **P8 slice 11** (cross-crawler PoC disagreement resolver), after
+- Task: last finished was **P8 slice 28** (the eclipse/wire diversity test fixed — the dialers were dialing the hub with the wrong network id — and the `libp2p`-feature clippy build is clean too), after **P8 slice 27** (the crawl-lie hang fixed).
+  The finished work was: `the_diversity_cap_refuses_an_eclipse_over_the_wire` passes, both feature-config lint and clippy pass, and all three devnets plus the full test suites pass.
+- Slice 27 detail: last finished was **P8 slice 11** (cross-crawler PoC disagreement resolver), after
   slice 10 (signed vote exchange over the wire). Slice 10: two live validators co-sign without
   either holding the other's key — `Vote`/`VoteAck` in `wire.rs`, a `BftSession` in
   `round.rs`, a `ConsensusResponder` in `consensus_serve.rs`, and `drive_round` wired into
@@ -223,6 +225,20 @@ plan. **Overall %** = Σ checked / Σ total across phases 01–07 (`72 / 72`).
   all three devnets pass. Note: the live `the_diversity_cap_refuses_an_eclipse_over_the_wire`
   test fails deterministically in this sandbox on the base commit too (environment), and is
   libp2p-gated so it is not in `make test`.
+- Slice 28 (this run): **the eclipse test is fixed and the `libp2p` feature build is
+  clippy-clean too.** `the_diversity_cap_refuses_an_eclipse_over_the_wire` dialed the
+  hub with the `devnet` genesis id while the hub itself used the `eclipse` id, so every
+  handshake was refused as a network mismatch before the diversity cap ran — the dialer
+  driver exited cleanly (`cause=None`) and the hub never logged an admission. The dialers
+  now build with the hub's network id through a new `config_on` helper (with a short
+  retry for the listener backlog), and the test passes on the first attempt; the
+  `libp2p`-feature clippy build was also made clean by gating `VoteSignerResponder`'s
+  dead-code allow on `feature = "libp2p"` instead of `not(test)`. Verified: `make lint`,
+  the default workspace suite, `cargo test --features libp2p -p argus-net` (38),
+  `cargo test --features libp2p -p argus-node` (38 unit + 2 economy + 8 frozen params),
+  `cargo clippy --workspace --all-targets --features libp2p -- -D warnings`, all three
+  devnets (`devnet-validators`, `devnet-query`, `devnet-slash`) and the eclipse test
+  re-run twice.
 - Slice 27 (this run): **the `libp2p` feature build is warning-free and the crawl-lie test
   no longer hangs.** `cargo clippy --workspace --all-targets --features libp2p -- -D warnings`
   passes, and so does the default-feature lint. The hang was the test's HTTP server thread
